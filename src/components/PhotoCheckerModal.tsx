@@ -1,0 +1,415 @@
+import { useRef, useState } from "react";
+import {
+  Camera,
+  CheckCircle2,
+  Loader2,
+  Plus,
+  Upload,
+  X,
+  Image as ImageIcon,
+} from "lucide-react";
+import type { IdentifyResult, Product } from "../types";
+import type { ProductDraft } from "./ProductEditModal";
+import { compressImageFile } from "../utils/image";
+import {
+  formatMoney,
+  formatNumber,
+  getMaxQuantity,
+  isLowStock,
+  isOutOfStock,
+} from "../utils/format";
+
+interface PhotoCheckerModalProps {
+  isOpen: boolean;
+  products: Product[];
+  onClose: () => void;
+  onQuickIncoming: (product: Product, addQty: number) => void;
+  onCreateNewFromPhoto: (draft: Partial<ProductDraft>) => void;
+}
+
+export function PhotoCheckerModal({
+  isOpen,
+  products,
+  onClose,
+  onQuickIncoming,
+  onCreateNewFromPhoto,
+}: PhotoCheckerModalProps) {
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<IdentifyResult | null>(null);
+  const [addQtyMap, setAddQtyMap] = useState<Record<string, string>>({});
+  const [addedDoneId, setAddedDoneId] = useState<string | null>(null);
+
+  if (!isOpen) return null;
+
+  async function processFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError("Выберите фотографию (JPEG, PNG или WebP).");
+      return;
+    }
+
+    setError(null);
+    setResult(null);
+    setAddedDoneId(null);
+
+    try {
+      const compressed = await compressImageFile(file, 640, 0.8);
+      setPreviewUrl(compressed.dataUrl);
+      await runIdentify(compressed.dataUrl, compressed.mimeType);
+    } catch {
+      setError("Не удалось обработать фотографию.");
+    }
+  }
+
+  async function runIdentify(dataUrl: string, mimeType: string) {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/identify-product", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageBase64: dataUrl,
+          mimeType,
+          catalog: products.map((p) => ({
+            id: p.id,
+            name: p.name,
+            aiDescription: p.aiDescription,
+            quantity: p.quantity,
+            maxQuantity: getMaxQuantity(p),
+            salePrice: p.salePrice,
+          })),
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data?.error || "Не удалось распознать товар.");
+        return;
+      }
+
+      const parsed = data as IdentifyResult;
+      setResult(parsed);
+      const defaults: Record<string, string> = {};
+      for (const m of parsed.matches) {
+        const matched = products.find((p) => p.id === m.productId);
+        if (matched && (isOutOfStock(matched) || isLowStock(matched))) {
+          defaults[m.productId] = String(
+            Math.max(1, Math.ceil(getMaxQuantity(matched) - matched.quantity))
+          );
+        } else {
+          defaults[m.productId] = "1";
+        }
+      }
+      setAddQtyMap(defaults);
+    } catch {
+      setError("Ошибка связи с сервером. Попробуйте ещё раз.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handleReset() {
+    setPreviewUrl(null);
+    setResult(null);
+    setError(null);
+    setAddedDoneId(null);
+  }
+
+  function handleCreateNew() {
+    onCreateNewFromPhoto({
+      name: result?.detectedName || "",
+      aiDescription: result?.detectedDescription || "",
+      imageDataUrl: previewUrl || "",
+      quantity: 1,
+      salePrice: 0,
+      purchasePrice: 0,
+    });
+    handleReset();
+    onClose();
+  }
+
+  const resolvedMatches = (result?.matches || [])
+    .map((m) => {
+      const product = products.find((p) => p.id === m.productId);
+      return product ? { ...m, product } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="photo-checker-title"
+    >
+      <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between gap-3">
+          <div>
+            <h2 id="photo-checker-title" className="text-lg font-bold text-[#111827]">
+              Проверить товар по фото
+            </h2>
+            <p className="text-xs text-[#6B7280] mt-0.5">
+              Сфотографируйте на оптовой базе — покажу остаток или помогу добавить новый
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 w-9 text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-lg inline-flex items-center justify-center shrink-0"
+            aria-label="Закрыть"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => void processFile(e.target.files?.[0])}
+          />
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => void processFile(e.target.files?.[0])}
+          />
+
+          {!previewUrl ? (
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                void processFile(e.dataTransfer.files?.[0]);
+              }}
+              className="py-10 px-6 border-2 border-dashed border-[#D1D5DB] rounded-2xl flex flex-col items-center justify-center gap-4 text-center"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center">
+                <Camera className="w-7 h-7" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-base font-bold text-[#111827]">
+                  Сделайте фото товара
+                </div>
+                <div className="text-xs text-[#6B7280]">
+                  Сравню с вашим складом и подскажу, нужно ли докупать
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 w-full max-w-sm">
+                <button
+                  type="button"
+                  onClick={() => cameraRef.current?.click()}
+                  className="flex-1 min-w-[140px] h-12 px-5 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2"
+                >
+                  <Camera className="w-4 h-4" />
+                  Камера
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="flex-1 min-w-[140px] h-12 px-5 bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2"
+                >
+                  <Upload className="w-4 h-4" />
+                  Из галереи
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="relative rounded-xl overflow-hidden border border-[#E4E7EC] bg-[#F3F4F6]">
+                <img
+                  src={previewUrl}
+                  alt="Фото с проверки"
+                  className="w-full max-h-[220px] object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="absolute top-2.5 right-2.5 h-8 px-3 bg-white/95 hover:bg-white border border-[#E4E7EC] rounded-lg text-xs font-semibold text-[#111827]"
+                >
+                  Другое фото
+                </button>
+              </div>
+
+              {loading && (
+                <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-sm text-[#4B5563]">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#0F766E]" />
+                  <span>Смотрю фото и ищу похожие товары на складе...</span>
+                </div>
+              )}
+
+              {error && (
+                <div className="text-sm font-medium text-[#991B1B] bg-[#FEE2E2]/70 px-4 py-3 rounded-xl">
+                  {error}
+                </div>
+              )}
+
+              {result && !loading && (
+                <div className="space-y-4">
+                  {/* What AI saw */}
+                  <div className="p-4 bg-[#F6F7F9] rounded-xl">
+                    <div className="text-xs font-semibold text-[#6B7280]">
+                      Распознано на фото
+                    </div>
+                    <div className="text-base font-bold text-[#111827] mt-0.5">
+                      {result.detectedName}
+                    </div>
+                    {result.detectedDescription && (
+                      <p className="text-xs text-[#4B5563] mt-1 leading-relaxed">
+                        {result.detectedDescription}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Matches */}
+                  {resolvedMatches.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <div className="text-sm font-bold text-[#111827]">
+                        Похожие товары на вашем складе:
+                      </div>
+
+                      {resolvedMatches.map(({ product, confidence, reason }) => {
+                        const isOut = isOutOfStock(product);
+                        const isLow = isLowStock(product);
+                        const needBuy = isOut || isLow;
+                        const maxQty = getMaxQuantity(product);
+                        const addVal = addQtyMap[product.id] ?? "1";
+                        const parsedAdd = Number(addVal.replace(",", "."));
+                        const isDone = addedDoneId === product.id;
+
+                        return (
+                          <div
+                            key={product.id}
+                            className="p-3.5 border border-[#E4E7EC] rounded-xl bg-white space-y-3"
+                          >
+                            <div className="flex items-start gap-3">
+                              <div className="w-16 h-16 rounded-lg overflow-hidden bg-[#F3F4F6] border border-[#E4E7EC] shrink-0 flex items-center justify-center">
+                                {product.imageDataUrl ? (
+                                  <img
+                                    src={product.imageDataUrl}
+                                    alt={product.name}
+                                    referrerPolicy="no-referrer"
+                                    className={`w-full h-full object-cover ${
+                                      isOut ? "opacity-40" : ""
+                                    }`}
+                                  />
+                                ) : (
+                                  <ImageIcon className="w-5 h-5 text-[#9CA3AF]" />
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="font-bold text-sm text-[#111827] leading-snug">
+                                    {product.name}
+                                  </div>
+                                  <span className="font-mono tabular-nums text-xs font-semibold text-[#6B7280] shrink-0">
+                                    {product.salePrice > 0
+                                      ? formatMoney(product.salePrice)
+                                      : ""}
+                                  </span>
+                                </div>
+
+                                <div className="text-xs text-[#6B7280] mt-0.5">
+                                  {reason}
+                                  {confidence === "high" && " · точное совпадение"}
+                                  {confidence === "medium" && " · проверьте модель/цвет"}
+                                </div>
+
+                                <div
+                                  className={`mt-1.5 text-xs font-bold ${
+                                    isOut
+                                      ? "text-[#B91C1C]"
+                                      : needBuy
+                                      ? "text-[#B45309]"
+                                      : "text-[#0F766E]"
+                                  }`}
+                                >
+                                  {isOut
+                                    ? "0 · снят — нужно докупать"
+                                    : needBuy
+                                    ? `${formatNumber(product.quantity)} из ${formatNumber(
+                                        maxQty
+                                      )} · мало (меньше 30% или 3), нужно докупать`
+                                    : `${formatNumber(product.quantity)} · в наличии — можно не брать`}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Quick incoming right on the match */}
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F0F2F5]">
+                              {isDone ? (
+                                <span className="text-xs font-semibold text-[#0F766E] inline-flex items-center gap-1">
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  Добавлено
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="text-xs text-[#6B7280]">Добавить:</span>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={addVal}
+                                    onChange={(e) =>
+                                      setAddQtyMap((prev) => ({
+                                        ...prev,
+                                        [product.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-16 h-9 px-2 text-center font-mono tabular-nums text-sm bg-[#F9FAFB] border border-[#D1D5DB] rounded-lg"
+                                    aria-label="Количество"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!Number.isFinite(parsedAdd) || parsedAdd <= 0) return;
+                                      onQuickIncoming(product, parsedAdd);
+                                      setAddedDoneId(product.id);
+                                    }}
+                                    className="h-9 px-3.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-lg whitespace-nowrap"
+                                  >
+                                    + Добавить
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-4 border border-[#E4E7EC] rounded-xl text-sm text-[#4B5563]">
+                      Похожего товара на складе не нашлось — можно сразу добавить его как новый.
+                    </div>
+                  )}
+
+                  {/* Create new from this photo */}
+                  <button
+                    type="button"
+                    onClick={handleCreateNew}
+                    className="w-full h-12 bg-[#111827] hover:bg-[#1F2937] text-white text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Добавить как новый товар
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
