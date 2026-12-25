@@ -11,6 +11,7 @@ import {
 import type { IdentifyResult, Product } from "../types";
 import type { ProductDraft } from "./ProductEditModal";
 import { compressImageFile } from "../utils/image";
+import { matchProductsLocally } from "../utils/visualMatch";
 import {
   formatMoney,
   formatNumber,
@@ -43,6 +44,7 @@ export function PhotoCheckerModal({
   const [result, setResult] = useState<IdentifyResult | null>(null);
   const [addQtyMap, setAddQtyMap] = useState<Record<string, string>>({});
   const [addedDoneId, setAddedDoneId] = useState<string | null>(null);
+  const [isLocalMatch, setIsLocalMatch] = useState(false);
 
   if (!isOpen) return null;
 
@@ -66,9 +68,43 @@ export function PhotoCheckerModal({
     }
   }
 
+  function buildDefaultQtyMap(parsed: IdentifyResult): Record<string, string> {
+    const defaults: Record<string, string> = {};
+    for (const m of parsed.matches) {
+      const matched = products.find((p) => p.id === m.productId);
+      if (matched && (isOutOfStock(matched) || isLowStock(matched))) {
+        defaults[m.productId] = String(
+          Math.max(1, Math.ceil(getMaxQuantity(matched) - matched.quantity))
+        );
+      } else {
+        defaults[m.productId] = "1";
+      }
+    }
+    return defaults;
+  }
+
   async function runIdentify(dataUrl: string, mimeType: string) {
     setLoading(true);
     setError(null);
+    setIsLocalMatch(false);
+
+    const runLocalFallback = async () => {
+      try {
+        const localResult = await matchProductsLocally(dataUrl, products);
+        setResult(localResult);
+        setAddQtyMap(buildDefaultQtyMap(localResult));
+        setIsLocalMatch(true);
+        setError(null);
+      } catch {
+        setError("Не удалось сравнить фото на устройстве.");
+      }
+    };
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      await runLocalFallback();
+      setLoading(false);
+      return;
+    }
 
     try {
       const response = await fetch("/api/identify-product", {
@@ -88,28 +124,17 @@ export function PhotoCheckerModal({
         }),
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        setError(data?.error || "Не удалось распознать товар.");
+        // Seamlessly fall back to on-device visual matching when server AI isn't configured.
+        await runLocalFallback();
         return;
       }
 
-      const parsed = data as IdentifyResult;
+      const parsed = (await response.json()) as IdentifyResult;
       setResult(parsed);
-      const defaults: Record<string, string> = {};
-      for (const m of parsed.matches) {
-        const matched = products.find((p) => p.id === m.productId);
-        if (matched && (isOutOfStock(matched) || isLowStock(matched))) {
-          defaults[m.productId] = String(
-            Math.max(1, Math.ceil(getMaxQuantity(matched) - matched.quantity))
-          );
-        } else {
-          defaults[m.productId] = "1";
-        }
-      }
-      setAddQtyMap(defaults);
+      setAddQtyMap(buildDefaultQtyMap(parsed));
     } catch {
-      setError("Ошибка связи с сервером. Попробуйте ещё раз.");
+      await runLocalFallback();
     } finally {
       setLoading(false);
     }
@@ -120,6 +145,7 @@ export function PhotoCheckerModal({
     setResult(null);
     setError(null);
     setAddedDoneId(null);
+    setIsLocalMatch(false);
   }
 
   function handleCreateNew() {
@@ -149,21 +175,21 @@ export function PhotoCheckerModal({
       aria-modal="true"
       aria-labelledby="photo-checker-title"
     >
-      <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+      <div className="bg-white dark:bg-[#171A21] dark:border dark:border-[#2A2F3A] w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-[#2A2F3A] flex items-center justify-between gap-3">
           <div>
-            <h2 id="photo-checker-title" className="text-lg font-bold text-[#111827]">
+            <h2 id="photo-checker-title" className="text-lg font-bold text-[#111827] dark:text-[#F3F4F6]">
               Проверить товар по фото
             </h2>
-            <p className="text-xs text-[#6B7280] mt-0.5">
+            <p className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
               Сфотографируйте на оптовой базе — покажу остаток или помогу добавить новый
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="h-9 w-9 text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-lg inline-flex items-center justify-center shrink-0"
+            className="h-9 w-9 text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] hover:bg-[#F3F4F6] dark:hover:bg-[#232731] rounded-lg inline-flex items-center justify-center shrink-0"
             aria-label="Закрыть"
           >
             <X className="w-5 h-5" />
@@ -194,16 +220,16 @@ export function PhotoCheckerModal({
                 e.preventDefault();
                 void processFile(e.dataTransfer.files?.[0]);
               }}
-              className="py-10 px-6 border-2 border-dashed border-[#D1D5DB] rounded-2xl flex flex-col items-center justify-center gap-4 text-center"
+              className="py-10 px-6 border-2 border-dashed border-[#D1D5DB] dark:border-[#374151] rounded-2xl flex flex-col items-center justify-center gap-4 text-center"
             >
-              <div className="w-14 h-14 rounded-2xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center">
+              <div className="w-14 h-14 rounded-2xl bg-[#F0FDFA] dark:bg-[#0D2926] text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center">
                 <Camera className="w-7 h-7" />
               </div>
               <div className="space-y-1">
-                <div className="text-base font-bold text-[#111827]">
+                <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
                   Сделайте фото товара
                 </div>
-                <div className="text-xs text-[#6B7280]">
+                <div className="text-xs text-[#6B7280] dark:text-[#8B93A1]">
                   Сравню с вашим складом и подскажу, нужно ли докупать
                 </div>
               </div>
@@ -219,7 +245,7 @@ export function PhotoCheckerModal({
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
-                  className="flex-1 min-w-[140px] h-12 px-5 bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2"
+                  className="flex-1 min-w-[140px] h-12 px-5 bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2"
                 >
                   <Upload className="w-4 h-4" />
                   Из галереи
@@ -228,7 +254,7 @@ export function PhotoCheckerModal({
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="relative rounded-xl overflow-hidden border border-[#E4E7EC] bg-[#F3F4F6]">
+              <div className="relative rounded-xl overflow-hidden border border-[#E4E7EC] dark:border-[#2A2F3A] bg-[#F3F4F6] dark:bg-[#232731]">
                 <img
                   src={previewUrl}
                   alt="Фото с проверки"
@@ -237,46 +263,55 @@ export function PhotoCheckerModal({
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="absolute top-2.5 right-2.5 h-8 px-3 bg-white/95 hover:bg-white border border-[#E4E7EC] rounded-lg text-xs font-semibold text-[#111827]"
+                  className="absolute top-2.5 right-2.5 h-8 px-3 bg-white/95 dark:bg-[#171A21]/95 hover:bg-white dark:hover:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-lg text-xs font-semibold text-[#111827] dark:text-[#F3F4F6]"
                 >
                   Другое фото
                 </button>
               </div>
 
               {loading && (
-                <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-sm text-[#4B5563]">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#0F766E]" />
+                <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-sm text-[#4B5563] dark:text-[#C4CAD4]">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
                   <span>Смотрю фото и ищу похожие товары на складе...</span>
                 </div>
               )}
 
               {error && (
-                <div className="text-sm font-medium text-[#991B1B] bg-[#FEE2E2]/70 px-4 py-3 rounded-xl">
+                <div className="text-sm font-medium text-[#991B1B] dark:text-[#FCA5A5] bg-[#FEE2E2]/70 dark:bg-[#311416] px-4 py-3 rounded-xl">
                   {error}
                 </div>
               )}
 
               {result && !loading && (
                 <div className="space-y-4">
-                  {/* What AI saw */}
-                  <div className="p-4 bg-[#F6F7F9] rounded-xl">
-                    <div className="text-xs font-semibold text-[#6B7280]">
-                      Распознано на фото
+                  {/* What AI saw or local matching notice */}
+                  {isLocalMatch ? (
+                    <div className="p-3.5 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl text-xs text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
+                      <span className="font-semibold text-[#111827] dark:text-[#F3F4F6]">
+                        Локальное сравнение на вашем устройстве
+                      </span>{" "}
+                      — без интернета и без ключей.
                     </div>
-                    <div className="text-base font-bold text-[#111827] mt-0.5">
-                      {result.detectedName}
+                  ) : (
+                    <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl">
+                      <div className="text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1]">
+                        Распознано на фото
+                      </div>
+                      <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] mt-0.5">
+                        {result.detectedName}
+                      </div>
+                      {result.detectedDescription && (
+                        <p className="text-xs text-[#4B5563] dark:text-[#C4CAD4] mt-1 leading-relaxed">
+                          {result.detectedDescription}
+                        </p>
+                      )}
                     </div>
-                    {result.detectedDescription && (
-                      <p className="text-xs text-[#4B5563] mt-1 leading-relaxed">
-                        {result.detectedDescription}
-                      </p>
-                    )}
-                  </div>
+                  )}
 
                   {/* Matches */}
                   {resolvedMatches.length > 0 ? (
                     <div className="space-y-2.5">
-                      <div className="text-sm font-bold text-[#111827]">
+                      <div className="text-sm font-bold text-[#111827] dark:text-[#F3F4F6]">
                         Похожие товары на вашем складе:
                       </div>
 
@@ -292,10 +327,10 @@ export function PhotoCheckerModal({
                         return (
                           <div
                             key={product.id}
-                            className="p-3.5 border border-[#E4E7EC] rounded-xl bg-white space-y-3"
+                            className="p-3.5 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-xl bg-white dark:bg-[#171A21] space-y-3"
                           >
                             <div className="flex items-start gap-3">
-                              <div className="w-16 h-16 rounded-lg overflow-hidden bg-[#F3F4F6] border border-[#E4E7EC] shrink-0 flex items-center justify-center">
+                              <div className="w-16 h-16 rounded-lg overflow-hidden bg-[#F3F4F6] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] shrink-0 flex items-center justify-center">
                                 {product.imageDataUrl ? (
                                   <img
                                     src={product.imageDataUrl}
@@ -312,17 +347,17 @@ export function PhotoCheckerModal({
 
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-start justify-between gap-2">
-                                  <div className="font-bold text-sm text-[#111827] leading-snug">
+                                  <div className="font-bold text-sm text-[#111827] dark:text-[#F3F4F6] leading-snug">
                                     {product.name}
                                   </div>
-                                  <span className="font-mono tabular-nums text-xs font-semibold text-[#6B7280] shrink-0">
+                                  <span className="font-mono tabular-nums text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1] shrink-0">
                                     {product.salePrice > 0
                                       ? formatMoney(product.salePrice)
                                       : ""}
                                   </span>
                                 </div>
 
-                                <div className="text-xs text-[#6B7280] mt-0.5">
+                                <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
                                   {reason}
                                   {confidence === "high" && " · точное совпадение"}
                                   {confidence === "medium" && " · проверьте модель/цвет"}
@@ -331,10 +366,10 @@ export function PhotoCheckerModal({
                                 <div
                                   className={`mt-1.5 text-xs font-bold ${
                                     isOut
-                                      ? "text-[#B91C1C]"
+                                      ? "text-[#B91C1C] dark:text-[#FCA5A5]"
                                       : needBuy
-                                      ? "text-[#B45309]"
-                                      : "text-[#0F766E]"
+                                      ? "text-[#B45309] dark:text-[#FCD34D]"
+                                      : "text-[#0F766E] dark:text-[#2DD4BF]"
                                   }`}
                                 >
                                   {isOut
@@ -349,15 +384,15 @@ export function PhotoCheckerModal({
                             </div>
 
                             {/* Quick incoming right on the match */}
-                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F0F2F5]">
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F0F2F5] dark:border-[#232731]">
                               {isDone ? (
-                                <span className="text-xs font-semibold text-[#0F766E] inline-flex items-center gap-1">
+                                <span className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] inline-flex items-center gap-1">
                                   <CheckCircle2 className="w-4 h-4" />
                                   Добавлено
                                 </span>
                               ) : (
                                 <>
-                                  <span className="text-xs text-[#6B7280]">Добавить:</span>
+                                  <span className="text-xs text-[#6B7280] dark:text-[#8B93A1]">Добавить:</span>
                                   <input
                                     type="text"
                                     inputMode="decimal"
@@ -368,7 +403,7 @@ export function PhotoCheckerModal({
                                         [product.id]: e.target.value,
                                       }))
                                     }
-                                    className="w-16 h-9 px-2 text-center font-mono tabular-nums text-sm bg-[#F9FAFB] border border-[#D1D5DB] rounded-lg"
+                                    className="w-16 h-9 px-2 text-center font-mono tabular-nums text-sm text-[#111827] dark:text-[#F3F4F6] bg-[#F9FAFB] dark:bg-[#232731] border border-[#D1D5DB] dark:border-[#374151] rounded-lg"
                                     aria-label="Количество"
                                   />
                                   <button
@@ -390,7 +425,7 @@ export function PhotoCheckerModal({
                       })}
                     </div>
                   ) : (
-                    <div className="p-4 border border-[#E4E7EC] rounded-xl text-sm text-[#4B5563]">
+                    <div className="p-4 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-xl text-sm text-[#4B5563] dark:text-[#C4CAD4]">
                       Похожего товара на складе не нашлось — можно сразу добавить его как новый.
                     </div>
                   )}
@@ -399,7 +434,7 @@ export function PhotoCheckerModal({
                   <button
                     type="button"
                     onClick={handleCreateNew}
-                    className="w-full h-12 bg-[#111827] hover:bg-[#1F2937] text-white text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                    className="w-full h-12 bg-[#111827] dark:bg-[#F3F4F6] hover:bg-[#1F2937] dark:hover:bg-white text-white dark:text-[#111827] text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <Plus className="w-4 h-4" />
                     Добавить как новый товар

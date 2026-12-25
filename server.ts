@@ -25,9 +25,8 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 
   if (!process.env.GEMINI_API_KEY) {
     return {
-      status: 500,
-      message:
-        "Не найден ключ GEMINI_API_KEY. Проверьте настройки секретов (Settings > Secrets).",
+      status: 503,
+      message: "Серверный ИИ не подключён — используется локальное сравнение по фото.",
     };
   }
   if (lower.includes("api_key_invalid") || lower.includes("permission_denied") || lower.includes("403")) {

@@ -147,7 +147,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
   return (
     <div className="space-y-5">
       {/* Period switcher */}
-      <div className="inline-flex items-center p-1 bg-[#E5E7EB]/60 rounded-xl overflow-x-auto max-w-full">
+      <div className="inline-flex items-center p-1 bg-[#E5E7EB]/60 dark:bg-[#232731] rounded-xl overflow-x-auto max-w-full">
         {PERIOD_LABELS.map((item) => (
           <button
             key={item.id}
@@ -155,8 +155,8 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
             onClick={() => setPeriod(item.id)}
             className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               period === item.id
-                ? "bg-white text-[#111827] shadow-xs"
-                : "text-[#4B5563] hover:text-[#111827]"
+                ? "bg-white dark:bg-[#171A21] text-[#111827] dark:text-[#F3F4F6] shadow-xs"
+                : "text-[#4B5563] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6]"
             }`}
           >
             {item.label}
@@ -165,23 +165,23 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
       </div>
 
       {/* 4-metric summary strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-[#E4E7EC] rounded-2xl divide-y lg:divide-y-0 lg:divide-x divide-[#E4E7EC]">
+      <section className="grid grid-cols-2 lg:grid-cols-4 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl divide-y lg:divide-y-0 lg:divide-x divide-[#E4E7EC] dark:divide-[#2A2F3A]">
         <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280]">Выручка</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827]">
+          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Выручка</div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
             {formatMoney(metrics.revenue)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151]">{formatNumber(metrics.soldQty)}</span> продано
+          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
+            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{formatNumber(metrics.soldQty)}</span> продано
           </div>
         </div>
 
         <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280]">Чистая прибыль</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0F766E]">
+          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Чистая прибыль</div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0F766E] dark:text-[#2DD4BF]">
             {formatMoney(metrics.profit)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280]">
+          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1]">
             {metrics.hasMissingBuyPrice && metrics.soldQty > 0
               ? "у некоторых нет цены закупа"
               : "выручка минус закуп"}
@@ -189,34 +189,34 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
         </div>
 
         <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280]">Пополнение за период</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827]">
+          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Пополнение за период</div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
             +{formatNumber(metrics.incomingQty)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151]">{formatMoney(metrics.incomingCost)}</span> · закуп
+          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
+            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{formatMoney(metrics.incomingCost)}</span> · закуп
           </div>
         </div>
 
         <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280]">Остаток на складе</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827]">
+          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Остаток на складе</div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
             {formatMoney(metrics.stockSaleValue)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151]">{metrics.outCount}</span> снято ·{" "}
-            <span className="font-mono font-semibold text-[#374151]">{metrics.lowCount}</span> мало
+          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
+            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{metrics.outCount}</span> снято ·{" "}
+            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{metrics.lowCount}</span> мало
           </div>
         </div>
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Top selling items */}
-        <section className="lg:col-span-5 bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
-          <h2 className="text-base font-bold text-[#111827]">Популярные товары</h2>
+        <section className="lg:col-span-5 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl p-5 space-y-4">
+          <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">Популярные товары</h2>
 
           {metrics.topProducts.length === 0 ? (
-            <p className="text-sm text-[#6B7280] py-4">
+            <p className="text-sm text-[#6B7280] dark:text-[#8B93A1] py-4">
               За выбранный период продаж ещё не было.
             </p>
           ) : (
@@ -226,21 +226,21 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
                 return (
                   <div key={item.id} className="space-y-1.5">
                     <div className="flex items-baseline justify-between gap-3 text-sm">
-                      <span className="font-semibold text-[#111827] truncate">
+                      <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
                         {item.name}
                       </span>
-                      <span className="font-mono tabular-nums text-xs font-bold text-[#0F766E] shrink-0">
+                      <span className="font-mono tabular-nums text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] shrink-0">
                         {formatMoney(item.revenue)}
                       </span>
                     </div>
                     <div className="flex items-center gap-2.5">
-                      <div className="flex-1 h-2 bg-[#F3F4F6] rounded-full overflow-hidden">
+                      <div className="flex-1 h-2 bg-[#F3F4F6] dark:bg-[#232731] rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-[#0F766E] rounded-full"
+                          className="h-full bg-[#0F766E] dark:bg-[#14B8A6] rounded-full"
                           style={{ width: `${widthPct}%` }}
                         />
                       </div>
-                      <span className="text-[11px] font-mono tabular-nums text-[#6B7280] shrink-0">
+                      <span className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#8B93A1] shrink-0">
                         {formatNumber(item.qty)}
                       </span>
                     </div>
@@ -250,38 +250,38 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
             </div>
           )}
 
-          <div className="pt-3 border-t border-[#F0F2F5] flex items-center justify-between text-xs text-[#6B7280]">
+          <div className="pt-3 border-t border-[#F0F2F5] dark:border-[#232731] flex items-center justify-between text-xs text-[#6B7280] dark:text-[#8B93A1]">
             <span>Себестоимость остатка</span>
-            <span className="font-mono tabular-nums font-semibold text-[#111827]">
+            <span className="font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F3F4F6]">
               {formatMoney(metrics.stockBuyValue)}
             </span>
           </div>
         </section>
 
         {/* Period history with undo */}
-        <section className="lg:col-span-7 bg-white border border-[#E4E7EC] rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#111827]">
+        <section className="lg:col-span-7 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-[#2A2F3A] flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
               Операции ({filteredMovements.length})
             </h2>
           </div>
 
           {filteredMovements.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#6B7280]">
+            <div className="p-8 text-center text-sm text-[#6B7280] dark:text-[#8B93A1]">
               За выбранный период операций нет.
             </div>
           ) : (
-            <div className="divide-y divide-[#F0F2F5] max-h-[460px] overflow-y-auto">
+            <div className="divide-y divide-[#F0F2F5] dark:divide-[#232731] max-h-[460px] overflow-y-auto">
               {filteredMovements.map((m) => (
                 <div
                   key={m.id}
                   className="px-5 py-3.5 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#111827] truncate">
+                    <div className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
                       {m.productName}
                     </div>
-                    <div className="text-xs text-[#6B7280] mt-0.5">
+                    <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
                       {period === "today"
                         ? formatTime(m.createdAt)
                         : `${formatDateLabel(m.createdAt)}, ${formatTime(m.createdAt)}`}
@@ -299,7 +299,9 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
                   <div className="flex items-center gap-2.5 shrink-0">
                     <span
                       className={`font-mono tabular-nums text-sm font-bold ${
-                        m.type === "sale" ? "text-[#111827]" : "text-[#0F766E]"
+                        m.type === "sale"
+                          ? "text-[#111827] dark:text-[#F3F4F6]"
+                          : "text-[#0F766E] dark:text-[#2DD4BF]"
                       }`}
                     >
                       {m.type === "sale" ? "−" : "+"}
@@ -308,7 +310,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
                     <button
                       type="button"
                       onClick={() => onUndoMovement(m)}
-                      className="h-8 w-8 text-[#9CA3AF] hover:text-[#B91C1C] hover:bg-[#FEE2E2]/60 rounded-lg inline-flex items-center justify-center transition-colors"
+                      className="h-8 w-8 text-[#9CA3AF] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#311416] rounded-lg inline-flex items-center justify-center transition-colors"
                       title="Отменить операцию"
                       aria-label="Отменить операцию"
                     >

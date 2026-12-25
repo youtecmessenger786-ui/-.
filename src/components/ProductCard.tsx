@@ -36,7 +36,7 @@ export function ProductCard({
   return (
     <div
       onClick={handleCardClick}
-      className={`group relative aspect-[3/4] w-full overflow-hidden bg-[#E5E7EB] select-none touch-manipulation transition-opacity ${
+      className={`group relative aspect-[3/4] w-full overflow-hidden bg-[#E5E7EB] dark:bg-[#232731] select-none touch-manipulation transition-opacity ${
         isMinusOpen ? "cursor-default" : "cursor-pointer active:opacity-95"
       }`}
       role={isMinusOpen ? undefined : "button"}
@@ -64,7 +64,7 @@ export function ProductCard({
         />
       ) : (
         <div
-          className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#F3F4F6] to-[#D1D5DB] text-[#6B7280] px-2 text-center ${
+          className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#F3F4F6] to-[#D1D5DB] dark:from-[#232731] dark:to-[#171A21] text-[#6B7280] dark:text-[#8B93A1] px-2 text-center ${
             isOut ? "opacity-40" : ""
           }`}
         >

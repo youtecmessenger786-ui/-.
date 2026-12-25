@@ -21,7 +21,7 @@ export function OfflineIndicator() {
   if (isOnline) return null;
 
   return (
-    <div className="bg-[#FEF3C7] border-b border-[#FCD34D] text-[#92400E] px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5">
+    <div className="bg-[#FEF3C7] dark:bg-[#2E2209] border-b border-[#FCD34D] dark:border-[#78520F] text-[#92400E] dark:text-[#FCD34D] px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5">
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>Нет сети — учёт работает локально (ИИ недоступен)</span>
     </div>

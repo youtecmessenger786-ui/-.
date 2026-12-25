@@ -15,7 +15,9 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0F766E" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171A21" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -29,7 +31,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#F6F7F9] text-[#111827] antialiased selection:bg-[#0F766E]/15 selection:text-[#0F766E]">
+  <body class="bg-[#F6F7F9] dark:bg-[#0F1115] text-[#111827] dark:text-[#F3F4F6] antialiased selection:bg-[#0F766E]/15 selection:text-[#0F766E]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

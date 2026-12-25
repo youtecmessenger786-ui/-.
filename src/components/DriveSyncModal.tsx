@@ -220,25 +220,30 @@ export function DriveSyncModal({
   if (!isOpen) return null;
 
   async function handleSignIn() {
+    let redirecting = false;
     setIsSigningIn(true);
     setError(null);
     setSuccessMsg(null);
     try {
       const res = await signInWithGoogleDrive();
-      setUser(res.user);
-      setAccessToken(res.accessToken);
-      setNeedsReauth(false);
-      onConnectionChangeRef.current?.(true);
+      if (res.status === "signed_in") {
+        setUser(res.user);
+        setAccessToken(res.accessToken);
+        setNeedsReauth(false);
+        onConnectionChangeRef.current?.(true);
+      } else if (res.status === "redirecting") {
+        redirecting = true;
+      }
     } catch (err) {
-      const message =
+      setError(
         err instanceof Error
           ? err.message
-          : "Не удалось войти через Google. Попробуйте ещё раз.";
-      if (!message.includes("popup-closed-by-user")) {
-        setError(message);
-      }
+          : "Не удалось войти через Google. Попробуйте ещё раз."
+      );
     } finally {
-      setIsSigningIn(false);
+      if (!redirecting) {
+        setIsSigningIn(false);
+      }
     }
   }
 
@@ -342,19 +347,19 @@ export function DriveSyncModal({
       aria-label="Синхронизация через Google Drive"
     >
       <div
-        className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-[#E4E7EC] overflow-hidden"
+        className="w-full max-w-md bg-white dark:bg-[#171A21] rounded-2xl shadow-2xl border border-[#E4E7EC] dark:border-[#2A2F3A] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-[#2A2F3A] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center shrink-0">
               {isAuthenticated && isSynced ? (
                 <CloudSyncedIcon className="w-5 h-5" />
               ) : (
                 <Cloud className="w-5 h-5" />
               )}
             </div>
-            <h2 className="text-base font-bold text-[#111827] truncate">
+            <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] truncate">
               Google Drive
             </h2>
           </div>
@@ -362,7 +367,7 @@ export function DriveSyncModal({
             type="button"
             disabled={busyAction !== null}
             onClick={onClose}
-            className="h-8 w-8 rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] inline-flex items-center justify-center disabled:opacity-40"
+            className="h-8 w-8 rounded-lg text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] hover:bg-[#F3F4F6] dark:hover:bg-[#232731] inline-flex items-center justify-center disabled:opacity-40"
             aria-label="Закрыть"
           >
             <X className="w-4 h-4" />
@@ -372,13 +377,13 @@ export function DriveSyncModal({
         <div className="p-5 space-y-4">
           {!isAuthenticated ? (
             <div className="space-y-4">
-              <div className="space-y-2 text-sm text-[#4B5563] leading-relaxed">
+              <div className="space-y-2 text-sm text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
                 <p>
                   Переносите товары, фото и историю продаж между телефоном и
                   компьютером напрямую через ваш собственный Google Drive.
                 </p>
-                <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] border border-[#E4E7EC] p-3 text-xs text-[#4B5563]">
-                  <ShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] p-3 text-xs text-[#4B5563] dark:text-[#C4CAD4]">
+                  <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
                   <span>
                     Без общих баз и чужих серверов: приложение видит только свой
                     файл резервной копии на вашем диске.
@@ -387,7 +392,7 @@ export function DriveSyncModal({
               </div>
 
               {error && (
-                <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C]">
+                <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {error}
                 </div>
               )}
@@ -396,10 +401,10 @@ export function DriveSyncModal({
                 type="button"
                 disabled={isSigningIn}
                 onClick={() => void handleSignIn()}
-                className="w-full h-11 px-4 rounded-xl bg-white hover:bg-[#F9FAFB] active:scale-[0.99] border border-[#D1D5DB] text-[#1F2937] text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-3 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                className="w-full h-11 px-4 rounded-xl bg-white dark:bg-[#232731] hover:bg-[#F9FAFB] dark:hover:bg-[#2D323E] active:scale-[0.99] border border-[#D1D5DB] dark:border-[#374151] text-[#1F2937] dark:text-[#F3F4F6] text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-3 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {isSigningIn ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#4B5563]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#4B5563] dark:text-[#C4CAD4]" />
                 ) : (
                   <GoogleLogoMark />
                 )}
@@ -411,13 +416,13 @@ export function DriveSyncModal({
           ) : (
             <div className="space-y-4">
               {/* Account row */}
-              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] border border-[#E4E7EC] px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#111827] truncate">
+                  <p className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
                     {user?.displayName || user?.email || "Google аккаунт"}
                   </p>
                   {user?.displayName && user?.email && (
-                    <p className="text-xs text-[#6B7280] truncate">
+                    <p className="text-xs text-[#6B7280] dark:text-[#8B93A1] truncate">
                       {user.email}
                     </p>
                   )}
@@ -426,7 +431,7 @@ export function DriveSyncModal({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleSignOut()}
-                  className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] hover:text-[#111827] hover:bg-[#E5E7EB] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+                  className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] dark:text-[#C4CAD4] hover:text-[#111827] dark:hover:text-[#F3F4F6] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   Выйти
@@ -435,28 +440,28 @@ export function DriveSyncModal({
 
               {/* Local vs Drive comparison */}
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-[#E4E7EC] bg-white p-3">
-                  <p className="text-[11px] font-medium text-[#6B7280]">
+                <div className="rounded-xl border border-[#E4E7EC] dark:border-[#2A2F3A] bg-white dark:bg-[#232731]/60 p-3">
+                  <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
                     На устройстве
                   </p>
-                  <p className="mt-1 text-sm font-bold text-[#111827] tabular-nums">
+                  <p className="mt-1 text-sm font-bold text-[#111827] dark:text-[#F3F4F6] tabular-nums">
                     {formatProductCount(products.length)}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                  <p className="mt-0.5 text-[11px] text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
                     {formatNumber(movements.length)} записей истории
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-[#E4E7EC] bg-white p-3 relative">
+                <div className="rounded-xl border border-[#E4E7EC] dark:border-[#2A2F3A] bg-white dark:bg-[#232731]/60 p-3 relative">
                   <div className="flex items-center justify-between gap-1">
-                    <p className="text-[11px] font-medium text-[#6B7280]">
+                    <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
                       В Google Drive
                     </p>
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => accessToken && void checkBackup(accessToken)}
-                      className="text-[#6B7280] hover:text-[#111827] disabled:opacity-40"
+                      className="text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] disabled:opacity-40"
                       aria-label="Обновить статус"
                       title="Проверить снова"
                     >
@@ -467,16 +472,16 @@ export function DriveSyncModal({
                   </div>
 
                   {checking && !hasChecked ? (
-                    <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#6B7280]">
+                    <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#6B7280] dark:text-[#8B93A1]">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       Проверка…
                     </div>
                   ) : backupMeta ? (
                     <>
-                      <p className="mt-1 text-sm font-bold text-[#0F766E]">
+                      <p className="mt-1 text-sm font-bold text-[#0F766E] dark:text-[#2DD4BF]">
                         Копия найдена
                       </p>
-                      <p className="mt-0.5 text-[11px] text-[#6B7280] truncate">
+                      <p className="mt-0.5 text-[11px] text-[#6B7280] dark:text-[#8B93A1] truncate">
                         {formatDriveDate(backupMeta.modifiedTime)}
                         {backupMeta.sizeBytes > 0
                           ? ` · ${formatFileSize(backupMeta.sizeBytes)}`
@@ -484,11 +489,11 @@ export function DriveSyncModal({
                       </p>
                     </>
                   ) : !hasChecked ? (
-                    <p className="mt-1 text-xs font-medium text-[#B91C1C]">
+                    <p className="mt-1 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                       Ошибка проверки
                     </p>
                   ) : (
-                    <p className="mt-1 text-xs font-medium text-[#6B7280]">
+                    <p className="mt-1 text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">
                       Копии пока нет
                     </p>
                   )}
@@ -496,21 +501,21 @@ export function DriveSyncModal({
               </div>
 
               {error && (
-                <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C]">
+                <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {error}
                 </div>
               )}
 
               {successMsg && (
-                <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] px-3.5 py-2.5 text-xs font-medium text-[#0F766E]">
+                <div className="rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] border border-[#99F6E4] dark:border-[#115E59] px-3.5 py-2.5 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF]">
                   {successMsg}
                 </div>
               )}
 
               {/* Explicit inline confirmation step before overwriting Drive or local DB */}
               {confirmAction ? (
-                <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 space-y-3">
-                  <p className="text-xs font-medium text-[#92400E] leading-relaxed">
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] p-3.5 space-y-3">
+                  <p className="text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
                     {confirmAction === "upload"
                       ? backupMeta
                         ? `Перезаписать файл ${DRIVE_BACKUP_FILE_NAME} в вашем Google Drive (${formatProductCount(
@@ -525,7 +530,7 @@ export function DriveSyncModal({
                     <button
                       type="button"
                       onClick={() => setConfirmAction(null)}
-                      className="flex-1 h-9 rounded-lg bg-white border border-[#D1D5DB] text-xs font-semibold text-[#374151] hover:bg-[#F9FAFB]"
+                      className="flex-1 h-9 rounded-lg bg-white dark:bg-[#232731] border border-[#D1D5DB] dark:border-[#374151] text-xs font-semibold text-[#374151] dark:text-[#F3F4F6] hover:bg-[#F9FAFB] dark:hover:bg-[#2D323E]"
                     >
                       Отмена
                     </button>
@@ -539,7 +544,7 @@ export function DriveSyncModal({
                       className={`flex-1 h-9 rounded-lg text-xs font-bold text-white ${
                         confirmAction === "upload"
                           ? "bg-[#0F766E] hover:bg-[#115E59]"
-                          : "bg-[#111827] hover:bg-[#1F2937]"
+                          : "bg-[#111827] dark:bg-[#F3F4F6] dark:text-[#111827] hover:bg-[#1F2937] dark:hover:bg-white"
                       }`}
                     >
                       {confirmAction === "upload"
@@ -576,7 +581,7 @@ export function DriveSyncModal({
                       setError(null);
                       setConfirmAction("download");
                     }}
-                    className="h-11 px-4 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="h-11 px-4 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     {busyAction === "download" ? (
                       <Loader2 className="w-4 h-4 animate-spin" />

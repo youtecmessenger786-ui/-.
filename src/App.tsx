@@ -451,19 +451,19 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] text-[#111827] flex flex-col">
+    <div className="min-h-screen bg-[#F6F7F9] dark:bg-[#0F1115] text-[#111827] dark:text-[#F3F4F6] flex flex-col">
       {/* Ultra-clean top bar */}
-      <header className="sticky top-0 z-30 bg-white border-b border-[#E4E7EC]">
+      <header className="sticky top-0 z-30 bg-white dark:bg-[#171A21] border-b border-[#E4E7EC] dark:border-[#2A2F3A]">
         <div className="max-w-[1360px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
           {view === "sale" ? (
-            <span className="text-lg font-extrabold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
+            <span className="text-lg font-extrabold tracking-tight text-[#111827] dark:text-[#F3F4F6] whitespace-nowrap shrink-0">
               Дневник лавки
             </span>
           ) : (
             <button
               type="button"
               onClick={() => setView("sale")}
-              className="inline-flex items-center gap-1.5 text-sm font-bold text-[#111827] hover:text-[#0F766E] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 text-sm font-bold text-[#111827] dark:text-[#F3F4F6] hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
               Статистика
@@ -481,10 +481,10 @@ export default function App() {
               }}
               className={`h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                 driveConnected && driveSynced
-                  ? "bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E]"
+                  ? "bg-[#F0FDFA] dark:bg-[#0D2926] hover:bg-[#CCFBF1] dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF]"
                   : driveConnected
-                    ? "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#0F766E]"
-                    : "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
+                    ? "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#0F766E] dark:text-[#2DD4BF]"
+                    : "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6]"
               }`}
               aria-label={
                 driveConnected && driveSynced
@@ -516,8 +516,8 @@ export default function App() {
               }}
               className={`h-9 px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                 view === "stats"
-                  ? "bg-[#111827] text-white"
-                  : "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
+                  ? "bg-[#111827] dark:bg-[#F3F4F6] text-white dark:text-[#111827]"
+                  : "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6]"
               }`}
             >
               <BarChart3 className="w-4 h-4" />
@@ -540,20 +540,20 @@ export default function App() {
             {/* Search bar with integrated Camera icon */}
             <div className="px-3 sm:px-6 py-3">
               <div className="relative w-full">
-                <Search className="w-4 h-4 text-[#6B7280] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-[#6B7280] dark:text-[#8B93A1] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Поиск товара..."
-                  className="w-full h-11 pl-11 pr-24 bg-white border border-[#E4E7EC] rounded-2xl text-sm sm:text-base text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  className="w-full h-11 pl-11 pr-24 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl text-sm sm:text-base text-[#111827] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 />
                 <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                   {search && (
                     <button
                       type="button"
                       onClick={() => setSearch("")}
-                      className="h-8 w-8 text-[#6B7280] hover:text-[#111827] rounded-xl inline-flex items-center justify-center"
+                      className="h-8 w-8 text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] rounded-xl inline-flex items-center justify-center"
                       aria-label="Очистить поиск"
                     >
                       <X className="w-4 h-4" />
@@ -566,7 +566,7 @@ export default function App() {
                       if (minusModeOpen) return;
                       setCheckerOpen(true);
                     }}
-                    className="h-8 w-8 bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E] rounded-xl inline-flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="h-8 w-8 bg-[#F0FDFA] dark:bg-[#0D2926] hover:bg-[#CCFBF1] dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF] rounded-xl inline-flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     aria-label="Поиск и проверка по фото"
                     title="Проверить товар по фото"
                   >
@@ -581,17 +581,17 @@ export default function App() {
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="aspect-[3/4] bg-[#E5E7EB] animate-pulse"
+                    className="aspect-[3/4] bg-[#E5E7EB] dark:bg-[#232731] animate-pulse"
                   />
                 ))}
               </div>
             ) : filteredProducts.length === 0 ? (
               <div className="px-3 sm:px-6">
-                <div className="bg-white border border-[#E4E7EC] rounded-2xl p-10 text-center">
-                  <p className="text-base font-bold text-[#111827]">
+                <div className="bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl p-10 text-center">
+                  <p className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
                     {products.length === 0 ? "Товаров пока нет" : "Ничего не найдено"}
                   </p>
-                  <p className="mt-1.5 text-sm text-[#6B7280]">
+                  <p className="mt-1.5 text-sm text-[#6B7280] dark:text-[#8B93A1]">
                     {products.length === 0
                       ? "Нажмите иконку камеры в поиске или кнопку «+» внизу."
                       : "Попробуйте другое название или найдите по фото."}
@@ -626,12 +626,12 @@ export default function App() {
         )}
       </main>
 
-      <footer className="max-w-[1360px] w-full mx-auto px-3 sm:px-6 pb-6 pt-2 text-xs text-[#6B7280] flex flex-wrap items-center justify-between gap-2">
+      <footer className="max-w-[1360px] w-full mx-auto px-3 sm:px-6 pb-6 pt-2 text-xs text-[#6B7280] dark:text-[#8B93A1] flex flex-wrap items-center justify-between gap-2">
         <span>Тап по товару — изменить · Тап по количеству → «+» продажа</span>
 
         {confirmReset && !minusModeOpen ? (
           <div className="inline-flex items-center gap-2">
-            <span className="text-[#374151] font-medium">Стереть всё?</span>
+            <span className="text-[#374151] dark:text-[#C4CAD4] font-medium">Стереть всё?</span>
             <button
               type="button"
               onClick={() => void handleResetDemo()}
@@ -642,7 +642,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setConfirmReset(false)}
-              className="px-2.5 py-1 bg-[#E5E7EB] hover:bg-[#D1D5DB] text-[#111827] font-semibold rounded-md"
+              className="px-2.5 py-1 bg-[#E5E7EB] dark:bg-[#232731] hover:bg-[#D1D5DB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] font-semibold rounded-md"
             >
               Нет
             </button>
@@ -654,7 +654,7 @@ export default function App() {
             onClick={() => {
               if (!minusModeOpen) setConfirmReset(true);
             }}
-            className="inline-flex items-center gap-1 hover:text-[#111827] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 hover:text-[#111827] dark:hover:text-[#F3F4F6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Сбросить пример
