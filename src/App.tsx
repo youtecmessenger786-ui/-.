@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BarChart3,
   Camera,
+  Cloud,
   Plus,
   RotateCcw,
   Search,
@@ -16,6 +17,7 @@ import {
   putProduct,
   removeMovement,
   removeProduct,
+  replaceAllData,
   resetToSeedData,
 } from "./utils/db";
 import {
@@ -35,6 +37,9 @@ import {
   type ProductDraft,
 } from "./components/ProductEditModal";
 import { PhotoCheckerModal } from "./components/PhotoCheckerModal";
+import { PWAInstallButton } from "./components/PWAInstallButton";
+import { OfflineIndicator } from "./components/OfflineIndicator";
+import { DriveSyncModal, CloudSyncedIcon } from "./components/DriveSyncModal";
 
 interface ToastState {
   message: string;
@@ -52,6 +57,9 @@ export default function App() {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [checkerOpen, setCheckerOpen] = useState(false);
+  const [driveModalOpen, setDriveModalOpen] = useState(false);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveSynced, setDriveSynced] = useState(false);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editModalMode, setEditModalMode] = useState<"create" | "edit">("create");
@@ -194,6 +202,7 @@ export default function App() {
     );
     setProducts((prev) => prev.map((p) => (p.id === current.id ? updatedProduct : p)));
     setMovements((prev) => [movement, ...prev]);
+    setDriveSynced(false);
 
     if (source === "tap" && minusModeOpen) {
       const nextSession = {
@@ -221,6 +230,7 @@ export default function App() {
   async function handleUndoMovement(movement: StockMovement) {
     const target = productsRef.current.find((p) => p.id === movement.productId);
     setMovements((prev) => prev.filter((m) => m.id !== movement.id));
+    setDriveSynced(false);
     const currentList = minusSessionSalesRef.current[movement.productId];
     if (currentList) {
       const nextList = currentList.filter((m) => m.id !== movement.id);
@@ -306,6 +316,7 @@ export default function App() {
     productsRef.current = nextProducts;
     setProducts(nextProducts);
     setMovements((prev) => prev.filter((m) => !idsToRemove.has(m.id)));
+    setDriveSynced(false);
     setMinusMode(false);
 
     await Promise.all([
@@ -347,6 +358,7 @@ export default function App() {
         updatedAt: now,
       };
       setProducts((list) => list.map((p) => (p.id === existingId ? updated : p)));
+      setDriveSynced(false);
       await putProduct(updated);
 
       const diff = roundQty(draft.quantity - prev.quantity);
@@ -379,6 +391,7 @@ export default function App() {
     };
 
     setProducts((list) => [created, ...list]);
+    setDriveSynced(false);
     await putProduct(created);
 
     if (created.quantity > 0) {
@@ -403,6 +416,7 @@ export default function App() {
   async function handleDeleteProduct(productId: string) {
     const target = products.find((p) => p.id === productId);
     setProducts((list) => list.filter((p) => p.id !== productId));
+    setDriveSynced(false);
     await removeProduct(productId);
     if (target) {
       showToast({ message: `Удалён: ${target.name}` });
@@ -411,12 +425,29 @@ export default function App() {
 
   async function handleResetDemo() {
     const data = await resetToSeedData();
+    productsRef.current = data.products;
     setProducts(data.products);
     setMovements(data.movements);
+    setDriveSynced(false);
     setSearch("");
     setConfirmReset(false);
     setMinusMode(false);
     showToast({ message: "Восстановлен пример товаров." });
+  }
+
+  async function handleRestoreFromDrive(
+    nextProducts: Product[],
+    nextMovements: StockMovement[]
+  ) {
+    const saved = await replaceAllData(nextProducts, nextMovements);
+    productsRef.current = saved.products;
+    setProducts(saved.products);
+    setMovements(saved.movements);
+    setDriveSynced(true);
+    setSearch("");
+    setConfirmReset(false);
+    setMinusMode(false);
+    showToast({ message: "Данные загружены из Google Drive." });
   }
 
   return (
@@ -426,7 +457,7 @@ export default function App() {
         <div className="max-w-[1360px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
           {view === "sale" ? (
             <span className="text-lg font-extrabold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
-              Товары
+              Дневник лавки
             </span>
           ) : (
             <button
@@ -439,23 +470,62 @@ export default function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={minusModeOpen}
-            onClick={() => {
-              if (minusModeOpen) return;
-              setView(view === "stats" ? "sale" : "stats");
-            }}
-            className={`h-9 px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-              view === "stats"
-                ? "bg-[#111827] text-white"
-                : "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            <span>Статистика</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton disabled={minusModeOpen} />
+            <button
+              type="button"
+              disabled={minusModeOpen}
+              onClick={() => {
+                if (minusModeOpen) return;
+                setDriveModalOpen(true);
+              }}
+              className={`h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                driveConnected && driveSynced
+                  ? "bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E]"
+                  : driveConnected
+                    ? "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#0F766E]"
+                    : "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
+              }`}
+              aria-label={
+                driveConnected && driveSynced
+                  ? "Google Drive — синхронизировано"
+                  : driveConnected
+                    ? "Google Drive — есть несохранённые изменения"
+                    : "Синхронизация через Google Drive"
+              }
+              title={
+                driveConnected && driveSynced
+                  ? "Google Drive — синхронизировано"
+                  : driveConnected
+                    ? "Google Drive — есть несохранённые изменения"
+                    : "Google Drive"
+              }
+            >
+              {driveConnected && driveSynced ? (
+                <CloudSyncedIcon className="w-[18px] h-[18px]" />
+              ) : (
+                <Cloud className="w-4 h-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={minusModeOpen}
+              onClick={() => {
+                if (minusModeOpen) return;
+                setView(view === "stats" ? "sale" : "stats");
+              }}
+              className={`h-9 px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                view === "stats"
+                  ? "bg-[#111827] text-white"
+                  : "bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>Статистика</span>
+            </button>
+          </div>
         </div>
+        <OfflineIndicator />
       </header>
 
       <main
@@ -696,6 +766,20 @@ export default function App() {
           void applyQuantityDelta(product, addQty, "checker")
         }
         onCreateNewFromPhoto={(draft) => openCreateModal(draft)}
+      />
+
+      <DriveSyncModal
+        isOpen={driveModalOpen}
+        isSynced={driveSynced}
+        products={products}
+        movements={movements}
+        onClose={() => setDriveModalOpen(false)}
+        onRestoreData={handleRestoreFromDrive}
+        onConnectionChange={(connected) => {
+          setDriveConnected(connected);
+          if (!connected) setDriveSynced(false);
+        }}
+        onSyncComplete={() => setDriveSynced(true)}
       />
     </div>
   );

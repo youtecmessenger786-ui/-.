@@ -243,3 +243,38 @@ export async function resetToSeedData(): Promise<{
   db.close();
   return { products: seeds, movements: [] };
 }
+
+export async function replaceAllData(
+  rawProducts: Product[],
+  rawMovements: StockMovement[]
+): Promise<{
+  products: Product[];
+  movements: StockMovement[];
+}> {
+  const normalizedProducts = rawProducts.map((p) => normalizeProduct(p));
+  const cleanMovements = Array.isArray(rawMovements) ? [...rawMovements] : [];
+  normalizedProducts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  cleanMovements.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_PRODUCTS, STORE_MOVEMENTS, STORE_META], "readwrite");
+    const pStore = tx.objectStore(STORE_PRODUCTS);
+    const mStore = tx.objectStore(STORE_MOVEMENTS);
+    pStore.clear();
+    mStore.clear();
+    for (const item of normalizedProducts) {
+      pStore.put(item);
+    }
+    for (const movement of cleanMovements) {
+      mStore.put(movement);
+    }
+    tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+
+  return { products: normalizedProducts, movements: cleanMovements };
+}
+
