@@ -13,6 +13,10 @@ import type { ProductDraft } from "./ProductEditModal";
 import { compressImageFile } from "../utils/image";
 import { matchProductsLocally } from "../utils/visualMatch";
 import {
+  getOnDeviceGeminiStatus,
+  identifyWithOnDeviceGemini,
+} from "../utils/onDeviceGemini";
+import {
   formatMoney,
   formatNumber,
   getMaxQuantity,
@@ -44,7 +48,11 @@ export function PhotoCheckerModal({
   const [result, setResult] = useState<IdentifyResult | null>(null);
   const [addQtyMap, setAddQtyMap] = useState<Record<string, string>>({});
   const [addedDoneId, setAddedDoneId] = useState<string | null>(null);
-  const [isLocalMatch, setIsLocalMatch] = useState(false);
+  const [sourceMode, setSourceMode] = useState<"device-gemini" | "server-ai" | "local-visual">(
+    "local-visual"
+  );
+  const [canDownloadGemini, setCanDownloadGemini] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
 
   if (!isOpen) return null;
 
@@ -83,17 +91,55 @@ export function PhotoCheckerModal({
     return defaults;
   }
 
-  async function runIdentify(dataUrl: string, mimeType: string) {
+  async function runIdentify(
+    dataUrl: string,
+    mimeType: string,
+    options?: { allowDeviceDownload?: boolean }
+  ) {
     setLoading(true);
     setError(null);
-    setIsLocalMatch(false);
+    setSourceMode("local-visual");
+    setCanDownloadGemini(false);
+    setDownloadProgress(null);
+
+    const catalogPayload = products.map((p) => ({
+      id: p.id,
+      name: p.name,
+      aiDescription: p.aiDescription,
+      quantity: p.quantity,
+      maxQuantity: getMaxQuantity(p),
+      salePrice: p.salePrice,
+    }));
+
+    // 1. Try device's own built-in Gemini Nano (zero keys, zero server cost).
+    const deviceStatus = await getOnDeviceGeminiStatus();
+    if (
+      deviceStatus === "available" ||
+      (options?.allowDeviceDownload &&
+        (deviceStatus === "downloadable" || deviceStatus === "downloading"))
+    ) {
+      const deviceResult = await identifyWithOnDeviceGemini(dataUrl, catalogPayload, {
+        allowDownload: options?.allowDeviceDownload,
+        onDownloadProgress: (pct) => setDownloadProgress(pct),
+      });
+      setDownloadProgress(null);
+      if (deviceResult) {
+        setResult(deviceResult);
+        setAddQtyMap(buildDefaultQtyMap(deviceResult));
+        setSourceMode("device-gemini");
+        setLoading(false);
+        return;
+      }
+    } else if (deviceStatus === "downloadable" || deviceStatus === "downloading") {
+      setCanDownloadGemini(true);
+    }
 
     const runLocalFallback = async () => {
       try {
         const localResult = await matchProductsLocally(dataUrl, products);
         setResult(localResult);
         setAddQtyMap(buildDefaultQtyMap(localResult));
-        setIsLocalMatch(true);
+        setSourceMode("local-visual");
         setError(null);
       } catch {
         setError("Не удалось сравнить фото на устройстве.");
@@ -113,14 +159,7 @@ export function PhotoCheckerModal({
         body: JSON.stringify({
           imageBase64: dataUrl,
           mimeType,
-          catalog: products.map((p) => ({
-            id: p.id,
-            name: p.name,
-            aiDescription: p.aiDescription,
-            quantity: p.quantity,
-            maxQuantity: getMaxQuantity(p),
-            salePrice: p.salePrice,
-          })),
+          catalog: catalogPayload,
         }),
       });
 
@@ -133,6 +172,7 @@ export function PhotoCheckerModal({
       const parsed = (await response.json()) as IdentifyResult;
       setResult(parsed);
       setAddQtyMap(buildDefaultQtyMap(parsed));
+      setSourceMode("server-ai");
     } catch {
       await runLocalFallback();
     } finally {
@@ -145,7 +185,9 @@ export function PhotoCheckerModal({
     setResult(null);
     setError(null);
     setAddedDoneId(null);
-    setIsLocalMatch(false);
+    setSourceMode("local-visual");
+    setCanDownloadGemini(false);
+    setDownloadProgress(null);
   }
 
   function handleCreateNew() {
@@ -272,7 +314,11 @@ export function PhotoCheckerModal({
               {loading && (
                 <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-sm text-[#4B5563] dark:text-[#C4CAD4]">
                   <Loader2 className="w-6 h-6 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
-                  <span>Смотрю фото и ищу похожие товары на складе...</span>
+                  <span>
+                    {downloadProgress !== null
+                      ? `Загружаю встроенный Gemini в браузер... ${downloadProgress}%`
+                      : "Смотрю фото и ищу похожие товары на складе..."}
+                  </span>
                 </div>
               )}
 
@@ -285,17 +331,34 @@ export function PhotoCheckerModal({
               {result && !loading && (
                 <div className="space-y-4">
                   {/* What AI saw or local matching notice */}
-                  {isLocalMatch ? (
-                    <div className="p-3.5 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl text-xs text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
-                      <span className="font-semibold text-[#111827] dark:text-[#F3F4F6]">
-                        Локальное сравнение на вашем устройстве
-                      </span>{" "}
-                      — без интернета и без ключей.
+                  {sourceMode === "local-visual" ? (
+                    <div className="p-3.5 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl text-xs text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed space-y-2">
+                      <div>
+                        <span className="font-semibold text-[#111827] dark:text-[#F3F4F6]">
+                          Локальное сравнение на вашем устройстве
+                        </span>{" "}
+                        — без интернета и без ключей.
+                      </div>
+                      {canDownloadGemini && previewUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runIdentify(previewUrl, "image/jpeg", {
+                              allowDeviceDownload: true,
+                            })
+                          }
+                          className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+                        >
+                          Включить встроенный Gemini на этом устройстве
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl">
                       <div className="text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1]">
-                        Распознано на фото
+                        {sourceMode === "device-gemini"
+                          ? "Распознано встроенным Gemini на устройстве"
+                          : "Распознано на фото"}
                       </div>
                       <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] mt-0.5">
                         {result.detectedName}

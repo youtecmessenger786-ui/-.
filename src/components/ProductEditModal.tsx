@@ -16,6 +16,10 @@ import {
 import type { IdentifyResult, Product } from "../types";
 import { compressImageFile } from "../utils/image";
 import { roundMoney, roundQty } from "../utils/format";
+import {
+  getOnDeviceGeminiStatus,
+  identifyWithOnDeviceGemini,
+} from "../utils/onDeviceGemini";
 
 export interface ProductDraft {
   name: string;
@@ -119,6 +123,36 @@ export function ProductEditModal({
     setHint(null);
 
     try {
+      // 1. Try built-in Gemini Nano on the user's device first (zero keys, zero cost).
+      const deviceStatus = await getOnDeviceGeminiStatus();
+      if (
+        deviceStatus === "available" ||
+        deviceStatus === "downloadable" ||
+        deviceStatus === "downloading"
+      ) {
+        if (deviceStatus === "downloadable" || deviceStatus === "downloading") {
+          setHint("Загружаю встроенный Gemini в браузер...");
+        }
+        const deviceResult = await identifyWithOnDeviceGemini(imageDataUrl, [], {
+          allowDownload: true,
+          onDownloadProgress: (pct) => setHint(`Загрузка Gemini на устройство: ${pct}%`),
+        });
+        if (deviceResult && (deviceResult.detectedName || deviceResult.detectedDescription)) {
+          if (deviceResult.detectedName) setName(deviceResult.detectedName);
+          if (deviceResult.detectedDescription) {
+            setAiDescription(deviceResult.detectedDescription);
+          }
+          setHint("Заполнено встроенным Gemini на устройстве");
+          return;
+        }
+      }
+
+      // 2. Fallback to optional server AI if configured.
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setError("Встроенный Gemini недоступен в этом браузере — напишите название вручную");
+        return;
+      }
+
       const response = await fetch("/api/identify-product", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -132,7 +166,7 @@ export function ProductEditModal({
       if (!response.ok) {
         setError(
           response.status === 503
-            ? "ИИ-описание не подключено — напишите название вручную"
+            ? "Встроенный Gemini недоступен в этом браузере — напишите название вручную"
             : data?.error || "Не удалось описать фото"
         );
         return;
@@ -142,7 +176,7 @@ export function ProductEditModal({
       if (parsed.detectedDescription) setAiDescription(parsed.detectedDescription);
       setHint("Описание заполнено — можно поправить");
     } catch {
-      setError("Нет связи — напишите название вручную");
+      setError("Встроенный Gemini недоступен — напишите название вручную");
     } finally {
       setAiLoading(false);
     }

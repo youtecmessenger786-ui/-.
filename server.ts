@@ -32,8 +32,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   if (lower.includes("api_key_invalid") || lower.includes("permission_denied") || lower.includes("403")) {
     return {
       status: 403,
-      message:
-        "Ошибка доступа к Gemini API. Проверьте ключ API в панели Settings > Secrets.",
+      message: "Ошибка доступа к серверному ИИ.",
     };
   }
   if (lower.includes("resource_exhausted") || lower.includes("429") || lower.includes("quota")) {
