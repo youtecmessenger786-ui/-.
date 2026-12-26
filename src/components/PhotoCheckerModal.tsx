@@ -3,6 +3,7 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
+  Minus,
   Plus,
   Upload,
   X,
@@ -222,10 +223,10 @@ export function PhotoCheckerModal({
         <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-[#2A2F3A] flex items-center justify-between gap-3">
           <div>
             <h2 id="photo-checker-title" className="text-lg font-bold text-[#111827] dark:text-[#F3F4F6]">
-              Проверить товар по фото
+              Проверка по фото
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
-              Сфотографируйте на оптовой базе — покажу остаток или помогу добавить новый
+              Покажу остаток или помогу добавить новый товар
             </p>
           </div>
           <button
@@ -305,9 +306,9 @@ export function PhotoCheckerModal({
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="absolute top-2.5 right-2.5 h-8 px-3 bg-white/95 dark:bg-[#171A21]/95 hover:bg-white dark:hover:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-lg text-xs font-semibold text-[#111827] dark:text-[#F3F4F6]"
+                  className="absolute top-2.5 right-2.5 h-8 px-3 bg-white/95 dark:bg-[#171A21]/95 hover:bg-white dark:hover:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-xl text-xs font-semibold text-[#111827] dark:text-[#F3F4F6] shadow-sm"
                 >
-                  Другое фото
+                  Переснять
                 </button>
               </div>
 
@@ -316,8 +317,8 @@ export function PhotoCheckerModal({
                   <Loader2 className="w-6 h-6 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
                   <span>
                     {downloadProgress !== null
-                      ? `Загружаю встроенный Gemini в браузер... ${downloadProgress}%`
-                      : "Смотрю фото и ищу похожие товары на складе..."}
+                      ? `Подготовка распознавания... ${downloadProgress}%`
+                      : "Ищу товар..."}
                   </span>
                 </div>
               )}
@@ -330,12 +331,9 @@ export function PhotoCheckerModal({
 
               {result && !loading && (
                 <div className="space-y-4">
-                  {/* What AI saw or local matching notice */}
-                  {sourceMode === "local-visual" ? (
-                    <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl space-y-1.5">
-                      <div className="text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1]">
-                        Найдено локально на устройстве (без ключей)
-                      </div>
+                  {/* Show concise recognized summary only when there are no matching cards below (or AI text differs) */}
+                  {resolvedMatches.length === 0 && (result.detectedName || result.detectedDescription) && (
+                    <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl space-y-1">
                       {result.detectedName && (
                         <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
                           {result.detectedName}
@@ -346,68 +344,28 @@ export function PhotoCheckerModal({
                           {result.detectedDescription}
                         </p>
                       )}
-                      {!result.detectedName && !result.detectedDescription && (
-                        <div className="text-xs text-[#4B5563] dark:text-[#C4CAD4]">
-                          Локальное сравнение без интернета и без ключей.
-                        </div>
-                      )}
-                      {canDownloadGemini && previewUrl && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void runIdentify(previewUrl, "image/jpeg", {
-                              allowDeviceDownload: true,
-                            })
-                          }
-                          className="pt-1 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
-                        >
-                          Включить встроенный Gemini на этом устройстве
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl">
-                      <div className="text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1]">
-                        {sourceMode === "device-gemini"
-                          ? "Распознано встроенным Gemini на устройстве"
-                          : "Распознано на фото"}
-                      </div>
-                      {result.detectedName && (
-                        <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] mt-0.5">
-                          {result.detectedName}
-                        </div>
-                      )}
-                      {result.detectedDescription && (
-                        <p className="text-xs text-[#4B5563] dark:text-[#C4CAD4] mt-1 leading-relaxed">
-                          {result.detectedDescription}
-                        </p>
-                      )}
                     </div>
                   )}
 
                   {/* Matches */}
                   {resolvedMatches.length > 0 ? (
                     <div className="space-y-2.5">
-                      <div className="text-sm font-bold text-[#111827] dark:text-[#F3F4F6]">
-                        Похожие товары на вашем складе:
-                      </div>
-
-                      {resolvedMatches.map(({ product, confidence, reason }) => {
+                      {resolvedMatches.map(({ product }) => {
                         const isOut = isOutOfStock(product);
                         const isLow = isLowStock(product);
                         const needBuy = isOut || isLow;
-                        const maxQty = getMaxQuantity(product);
                         const addVal = addQtyMap[product.id] ?? "1";
                         const parsedAdd = Number(addVal.replace(",", "."));
+                        const safeAdd = Number.isFinite(parsedAdd) && parsedAdd > 0 ? parsedAdd : 1;
                         const isDone = addedDoneId === product.id;
 
                         return (
                           <div
                             key={product.id}
-                            className="p-3.5 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-xl bg-white dark:bg-[#171A21] space-y-3"
+                            className="p-3.5 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl bg-white dark:bg-[#171A21] space-y-3"
                           >
                             <div className="flex items-start gap-3">
-                              <div className="w-16 h-16 rounded-lg overflow-hidden bg-[#F3F4F6] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] shrink-0 flex items-center justify-center">
+                              <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#F3F4F6] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] shrink-0 flex items-center justify-center">
                                 {product.imageDataUrl ? (
                                   <img
                                     src={product.imageDataUrl}
@@ -424,7 +382,7 @@ export function PhotoCheckerModal({
 
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-start justify-between gap-2">
-                                  <div className="font-bold text-sm text-[#111827] dark:text-[#F3F4F6] leading-snug">
+                                  <div className="font-bold text-base text-[#111827] dark:text-[#F3F4F6] leading-snug">
                                     {product.name}
                                   </div>
                                   <span className="font-mono tabular-nums text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1] shrink-0">
@@ -434,14 +392,8 @@ export function PhotoCheckerModal({
                                   </span>
                                 </div>
 
-                                <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
-                                  {reason}
-                                  {confidence === "high" && " · точное совпадение"}
-                                  {confidence === "medium" && " · проверьте модель/цвет"}
-                                </div>
-
                                 <div
-                                  className={`mt-1.5 text-xs font-bold ${
+                                  className={`mt-1 text-sm font-bold ${
                                     isOut
                                       ? "text-[#B91C1C] dark:text-[#FCA5A5]"
                                       : needBuy
@@ -450,50 +402,84 @@ export function PhotoCheckerModal({
                                   }`}
                                 >
                                   {isOut
-                                    ? "0 · снят — нужно докупать"
+                                    ? "Нет в наличии · осталось 0"
                                     : needBuy
-                                    ? `${formatNumber(product.quantity)} из ${formatNumber(
-                                        maxQty
-                                      )} · мало (меньше 30% или 3), нужно докупать`
-                                    : `${formatNumber(product.quantity)} · в наличии — можно не брать`}
+                                    ? `Заканчивается · осталось ${formatNumber(product.quantity)}`
+                                    : `Есть на складе · осталось ${formatNumber(product.quantity)}`}
+                                </div>
+
+                                <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
+                                  Похоже на этот товар
                                 </div>
                               </div>
                             </div>
 
-                            {/* Quick incoming right on the match */}
-                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F0F2F5] dark:border-[#232731]">
+                            {/* Clean incoming row */}
+                            <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#F0F2F5] dark:border-[#232731]">
                               {isDone ? (
-                                <span className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] inline-flex items-center gap-1">
+                                <span className="text-sm font-semibold text-[#0F766E] dark:text-[#2DD4BF] inline-flex items-center gap-1.5">
                                   <CheckCircle2 className="w-4 h-4" />
-                                  Добавлено
+                                  Приход добавлен
                                 </span>
                               ) : (
                                 <>
-                                  <span className="text-xs text-[#6B7280] dark:text-[#8B93A1]">Добавить:</span>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={addVal}
-                                    onChange={(e) =>
-                                      setAddQtyMap((prev) => ({
-                                        ...prev,
-                                        [product.id]: e.target.value,
-                                      }))
-                                    }
-                                    className="w-16 h-9 px-2 text-center font-mono tabular-nums text-sm text-[#111827] dark:text-[#F3F4F6] bg-[#F9FAFB] dark:bg-[#232731] border border-[#D1D5DB] dark:border-[#374151] rounded-lg"
-                                    aria-label="Количество"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (!Number.isFinite(parsedAdd) || parsedAdd <= 0) return;
-                                      onQuickIncoming(product, parsedAdd);
-                                      setAddedDoneId(product.id);
-                                    }}
-                                    className="h-9 px-3.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-lg whitespace-nowrap"
-                                  >
-                                    + Добавить
-                                  </button>
+                                  <span className="text-sm text-[#6B7280] dark:text-[#8B93A1]">
+                                    Приход
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <div className="h-9 px-1 rounded-full bg-[#F3F4F6] dark:bg-[#232731] inline-flex items-center">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAddQtyMap((prev) => ({
+                                            ...prev,
+                                            [product.id]: String(Math.max(1, safeAdd - 1)),
+                                          }))
+                                        }
+                                        className="h-7 w-7 rounded-full hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] inline-flex items-center justify-center"
+                                        aria-label="Уменьшить"
+                                      >
+                                        <Minus className="w-3.5 h-3.5" />
+                                      </button>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={addVal}
+                                        onChange={(e) =>
+                                          setAddQtyMap((prev) => ({
+                                            ...prev,
+                                            [product.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="w-11 text-center font-mono tabular-nums text-sm font-bold text-[#111827] dark:text-[#F3F4F6] bg-transparent focus:outline-none"
+                                        aria-label="Количество"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAddQtyMap((prev) => ({
+                                            ...prev,
+                                            [product.id]: String(safeAdd + 1),
+                                          }))
+                                        }
+                                        className="h-7 w-7 rounded-full hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] inline-flex items-center justify-center"
+                                        aria-label="Увеличить"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!Number.isFinite(parsedAdd) || parsedAdd <= 0) return;
+                                        onQuickIncoming(product, parsedAdd);
+                                        setAddedDoneId(product.id);
+                                      }}
+                                      className="h-9 px-4 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold rounded-full whitespace-nowrap"
+                                    >
+                                      Добавить
+                                    </button>
+                                  </div>
                                 </>
                               )}
                             </div>
@@ -502,16 +488,30 @@ export function PhotoCheckerModal({
                       })}
                     </div>
                   ) : (
-                    <div className="p-4 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-xl text-sm text-[#4B5563] dark:text-[#C4CAD4]">
-                      Похожего товара на складе не нашлось — можно сразу добавить его как новый.
+                    <div className="p-4 border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl text-sm text-[#4B5563] dark:text-[#C4CAD4]">
+                      Такого товара пока нет на складе
                     </div>
+                  )}
+
+                  {canDownloadGemini && previewUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runIdentify(previewUrl, "image/jpeg", {
+                          allowDeviceDownload: true,
+                        })
+                      }
+                      className="w-full py-2 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+                    >
+                      Улучшить распознавание на этом устройстве
+                    </button>
                   )}
 
                   {/* Create new from this photo */}
                   <button
                     type="button"
                     onClick={handleCreateNew}
-                    className="w-full h-12 bg-[#111827] dark:bg-[#F3F4F6] hover:bg-[#1F2937] dark:hover:bg-white text-white dark:text-[#111827] text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 transition-colors"
+                    className="w-full h-12 bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-sm font-bold rounded-2xl inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <Plus className="w-4 h-4" />
                     Добавить как новый товар

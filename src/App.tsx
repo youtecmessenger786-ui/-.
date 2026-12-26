@@ -466,11 +466,11 @@ export default function App() {
               className="inline-flex items-center gap-1.5 text-sm font-bold text-[#111827] dark:text-[#F3F4F6] hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
-              Статистика
+              Отчёт
             </button>
           )}
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton disabled={minusModeOpen} />
             <button
               type="button"
@@ -479,7 +479,7 @@ export default function App() {
                 if (minusModeOpen) return;
                 setDriveModalOpen(true);
               }}
-              className={`h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                 driveConnected && driveSynced
                   ? "bg-[#F0FDFA] dark:bg-[#0D2926] hover:bg-[#CCFBF1] dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF]"
                   : driveConnected
@@ -488,24 +488,19 @@ export default function App() {
               }`}
               aria-label={
                 driveConnected && driveSynced
-                  ? "Google Drive — синхронизировано"
+                  ? "Копия в Google Drive сохранена"
                   : driveConnected
-                    ? "Google Drive — есть несохранённые изменения"
-                    : "Синхронизация через Google Drive"
+                    ? "Копия в Google Drive — есть изменения"
+                    : "Копия в Google Drive"
               }
-              title={
-                driveConnected && driveSynced
-                  ? "Google Drive — синхронизировано"
-                  : driveConnected
-                    ? "Google Drive — есть несохранённые изменения"
-                    : "Google Drive"
-              }
+              title="Копия в Google Drive"
             >
               {driveConnected && driveSynced ? (
-                <CloudSyncedIcon className="w-[18px] h-[18px]" />
+                <CloudSyncedIcon className="w-4 h-4 shrink-0" />
               ) : (
-                <Cloud className="w-4 h-4" />
+                <Cloud className="w-4 h-4 shrink-0" />
               )}
+              <span>Копия</span>
             </button>
             <button
               type="button"
@@ -514,14 +509,14 @@ export default function App() {
                 if (minusModeOpen) return;
                 setView(view === "stats" ? "sale" : "stats");
               }}
-              className={`h-9 px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                 view === "stats"
                   ? "bg-[#111827] dark:bg-[#F3F4F6] text-white dark:text-[#111827]"
                   : "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6]"
               }`}
             >
-              <BarChart3 className="w-4 h-4" />
-              <span>Статистика</span>
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              <span>Отчёт</span>
             </button>
           </div>
         </div>
@@ -537,7 +532,7 @@ export default function App() {
       >
         {view === "sale" && (
           <>
-            {/* Search bar with integrated Camera icon */}
+            {/* Search bar with labeled Photo button */}
             <div className="px-3 sm:px-6 py-3">
               <div className="relative w-full">
                 <Search className="w-4 h-4 text-[#6B7280] dark:text-[#8B93A1] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -545,8 +540,8 @@ export default function App() {
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск товара..."
-                  className="w-full h-11 pl-11 pr-24 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl text-sm sm:text-base text-[#111827] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  placeholder="Найти товар..."
+                  className="w-full h-11 pl-11 pr-32 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl text-sm sm:text-base text-[#111827] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 />
                 <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                   {search && (
@@ -566,22 +561,22 @@ export default function App() {
                       if (minusModeOpen) return;
                       setCheckerOpen(true);
                     }}
-                    className="h-8 w-8 bg-[#F0FDFA] dark:bg-[#0D2926] hover:bg-[#CCFBF1] dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF] rounded-xl inline-flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    aria-label="Поиск и проверка по фото"
-                    title="Проверить товар по фото"
+                    className="h-8 px-2.5 sm:px-3 bg-[#CCFBF1]/80 dark:bg-[#0D2926] hover:bg-[#99F6E4]/80 dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF] rounded-xl inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label="Проверить товар по фото"
                   >
-                    <Camera className="w-4 h-4" />
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span>По фото</span>
                   </button>
                 </div>
               </div>
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-0.5 sm:gap-1 sm:px-6">
+              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-2 px-3 sm:px-6">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="aspect-[3/4] bg-[#E5E7EB] dark:bg-[#232731] animate-pulse"
+                    className="aspect-[3/4] rounded-xl bg-[#E5E7EB] dark:bg-[#232731] animate-pulse"
                   />
                 ))}
               </div>
@@ -593,13 +588,13 @@ export default function App() {
                   </p>
                   <p className="mt-1.5 text-sm text-[#6B7280] dark:text-[#8B93A1]">
                     {products.length === 0
-                      ? "Нажмите иконку камеры в поиске или кнопку «+» внизу."
+                      ? "Нажмите «По фото» в поиске или «+ Товар» внизу."
                       : "Попробуйте другое название или найдите по фото."}
                   </p>
                 </div>
               </div>
             ) : (
-              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-0.5 sm:gap-1 sm:px-6">
+              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-2 px-3 sm:px-6">
                 {filteredProducts.map((product) => (
                   <ProductCard
                     key={product.id}
@@ -626,8 +621,8 @@ export default function App() {
         )}
       </main>
 
-      <footer className="max-w-[1360px] w-full mx-auto px-3 sm:px-6 pb-6 pt-2 text-xs text-[#6B7280] dark:text-[#8B93A1] flex flex-wrap items-center justify-between gap-2">
-        <span>Тап по товару — изменить · Тап по количеству → «+» продажа</span>
+      <footer className="max-w-[1360px] w-full mx-auto px-3 sm:px-6 pb-6 pt-3 text-xs text-[#6B7280] dark:text-[#8B93A1] flex flex-wrap items-center justify-between gap-2">
+        <span>Нажмите число на фото, чтобы продать</span>
 
         {confirmReset && !minusModeOpen ? (
           <div className="inline-flex items-center gap-2">
@@ -698,9 +693,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMinusMode(false)}
-            className="h-10 px-5 rounded-full bg-[#0EA5E9] hover:bg-[#0284C7] active:scale-95 text-white text-sm font-bold transition-transform whitespace-nowrap shrink-0"
+            className="h-10 px-5 rounded-full bg-[#0F766E] hover:bg-[#115E59] active:scale-95 text-white text-sm font-bold transition-transform whitespace-nowrap shrink-0"
           >
-            Готово
+            {sessionTotals.qty > 0 ? "Продать" : "Готово"}
           </button>
         </div>
       ) : (
@@ -708,11 +703,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => openCreateModal()}
-            className="fixed bottom-5 right-5 z-30 h-14 w-14 bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.95] text-white rounded-full shadow-lg inline-flex items-center justify-center transition-transform"
-            aria-label="Новый товар"
-            title="Новый товар"
+            className="fixed bottom-5 right-4 sm:right-6 z-30 h-12 px-4 bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.96] text-white rounded-full shadow-lg inline-flex items-center gap-1.5 text-sm font-bold transition-transform"
+            aria-label="Добавить товар"
           >
-            <Plus className="w-7 h-7 stroke-[2.5]" />
+            <Plus className="w-5 h-5 stroke-[2.5]" />
+            <span>Товар</span>
           </button>
         )
       )}

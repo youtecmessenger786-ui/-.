@@ -108,7 +108,7 @@ export function ProductEditModal({
       const compressed = await compressImageFile(file, 560, 0.8);
       setImageDataUrl(compressed.dataUrl);
       setError(null);
-      setHint("Нажмите звёздочку справа вверху, чтобы ИИ описал фото");
+      setHint("Нажмите ✨ справа вверху, чтобы заполнить описание");
     } catch {
       setError("Не удалось загрузить фото");
     }
@@ -148,11 +148,11 @@ export function ProductEditModal({
         }
         setHint(
           local.matchedFromCatalog
-            ? "Описание взято у похожего товара локально"
-            : "Описание собрано локально по фото (цвета/детали)"
+            ? "Описание взято у похожего товара"
+            : "Описание собрано по фото — можно поправить"
         );
       } catch {
-        setError("Не удалось проанализировать фото — напишите описание вручную");
+        setError("Не удалось описать фото — напишите вручную");
       }
     };
 
@@ -165,12 +165,12 @@ export function ProductEditModal({
         deviceStatus === "downloading"
       ) {
         if (deviceStatus === "downloadable" || deviceStatus === "downloading") {
-          setHint("Загружаю встроенный Gemini в браузер...");
+          setHint("Подготовка распознавания...");
         }
         const deviceResult = await identifyWithOnDeviceGemini(imageDataUrl, [], {
           allowDownload: true,
           existingName: currentName,
-          onDownloadProgress: (pct) => setHint(`Загрузка Gemini на устройство: ${pct}%`),
+          onDownloadProgress: (pct) => setHint(`Подготовка... ${pct}%`),
         });
         if (deviceResult && (deviceResult.detectedName || deviceResult.detectedDescription)) {
           if (!currentName && deviceResult.detectedName) {
@@ -179,7 +179,7 @@ export function ProductEditModal({
           if (deviceResult.detectedDescription) {
             setAiDescription(deviceResult.detectedDescription);
           }
-          setHint("Заполнено встроенным Gemini на устройстве");
+          setHint("Описание заполнено — можно поправить");
           return;
         }
       }
@@ -202,12 +202,7 @@ export function ProductEditModal({
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        if (response.status === 503) {
-          await runLocalDescribeFallback();
-          return;
-        }
         await runLocalDescribeFallback();
-        if (data?.error) setHint("Заполнено локально по фото (серверный ИИ недоступен)");
         return;
       }
       const parsed = data as IdentifyResult;
@@ -306,8 +301,8 @@ export function ProductEditModal({
             onClick={() => void handleAutoDescribe()}
             disabled={aiLoading}
             className="h-10 w-10 -mr-2 text-[#6B7280] dark:text-[#8B93A1] hover:text-[#0F766E] dark:hover:text-[#2DD4BF] hover:bg-[#F0FDFA] dark:hover:bg-[#0D2926] rounded-full inline-flex items-center justify-center transition-colors disabled:opacity-50"
-            title="Описать товар по фото с помощью ИИ"
-            aria-label="Описать по фото"
+            title="Заполнить описание по фото"
+            aria-label="Заполнить по фото"
           >
             {aiLoading ? (
               <Loader2 className="w-5 h-5 animate-spin text-[#0F766E] dark:text-[#2DD4BF]" />
@@ -359,7 +354,7 @@ export function ProductEditModal({
                 rows={3}
                 value={aiDescription}
                 onChange={(e) => setAiDescription(e.target.value)}
-                placeholder={"Приложите фото и опишите товар.\nЦвет, модель, размер — поможет ИИ находить похожие."}
+                placeholder={"Цвет, размер, упаковка —\nпоможет находить похожие товары по фото."}
                 className="w-full bg-transparent text-[15px] leading-relaxed text-[#374151] dark:text-[#C4CAD4] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none resize-none"
               />
 

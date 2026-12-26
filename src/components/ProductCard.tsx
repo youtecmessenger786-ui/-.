@@ -36,8 +36,12 @@ export function ProductCard({
   return (
     <div
       onClick={handleCardClick}
-      className={`group relative aspect-[3/4] w-full overflow-hidden bg-[#E5E7EB] dark:bg-[#232731] select-none touch-manipulation transition-opacity ${
-        isMinusOpen ? "cursor-default" : "cursor-pointer active:opacity-95"
+      className={`group relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-[#E5E7EB] dark:bg-[#232731] select-none touch-manipulation transition-all ${
+        isMinusOpen
+          ? sessionCount > 0
+            ? "cursor-default ring-2 ring-[#0F766E] ring-inset"
+            : "cursor-default"
+          : "cursor-pointer active:opacity-95"
       }`}
       role={isMinusOpen ? undefined : "button"}
       tabIndex={isMinusOpen ? undefined : 0}
@@ -81,16 +85,16 @@ export function ProductCard({
         aria-hidden="true"
       />
 
-      {/* Centered "Снят" label when quantity is 0 */}
+      {/* Top-right "Нет" label when quantity is 0 */}
       {isOut && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-          <span className="px-2.5 py-1 bg-black/75 text-white text-xs font-bold tracking-wide">
-            Снят
+        <div className="absolute top-1.5 right-1.5 pointer-events-none">
+          <span className="h-7 px-2 rounded-lg bg-white/90 dark:bg-[#171A21]/90 text-[#111827] dark:text-[#F3F4F6] text-[11px] font-bold inline-flex items-center shadow-sm">
+            Нет
           </span>
         </div>
       )}
 
-      {/* Top-left: stock count (tap -> freezes grid & shows blue "-" circle above price on all items) */}
+      {/* Top-left: clear tappable stock count */}
       <div className="absolute top-1.5 left-1.5" data-card-action="true">
         <button
           type="button"
@@ -104,14 +108,14 @@ export function ProductCard({
             onToggleMinus();
           }}
           disabled={isMinusOpen}
-          className={`h-7 px-2 rounded-md font-mono tabular-nums text-xs font-bold leading-none transition-colors whitespace-nowrap ${
+          className={`h-7 min-w-[28px] px-2 rounded-lg font-mono tabular-nums text-xs font-extrabold leading-none shadow-sm transition-colors whitespace-nowrap ${
             isOut
-              ? "bg-[#B91C1C]/90 text-white"
+              ? "bg-[#B91C1C] text-white"
               : isMinusOpen
-              ? "bg-[#0EA5E9] text-white ring-1 ring-white/80"
+              ? "bg-[#0F766E] text-white ring-1 ring-white/80"
               : isLow
-              ? "bg-[#D97706]/90 text-white"
-              : "bg-black/55 hover:bg-black/75 text-white"
+              ? "bg-[#D97706] text-white"
+              : "bg-white/95 hover:bg-white text-[#111827]"
           }`}
           aria-label={
             isOut
