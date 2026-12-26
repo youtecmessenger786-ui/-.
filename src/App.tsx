@@ -752,6 +752,7 @@ export default function App() {
         isOpen={editModalOpen}
         mode={editModalMode}
         product={editingProduct}
+        existingProducts={products}
         initialDraft={newProductDraft}
         onClose={() => setEditModalOpen(false)}
         onSave={(draft, existingId) => void handleSaveProduct(draft, existingId)}

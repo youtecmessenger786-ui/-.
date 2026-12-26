@@ -81,6 +81,8 @@ app.post("/api/identify-product", async (req, res) => {
   try {
     const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64 : "";
     const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType : "image/jpeg";
+    const existingName =
+      typeof req.body?.existingName === "string" ? req.body.existingName.trim() : "";
     const catalog: CatalogCandidate[] = Array.isArray(req.body?.catalog) ? req.body.catalog : [];
 
     if (!imageBase64) {
@@ -114,6 +116,10 @@ app.post("/api/identify-product", async (req, res) => {
 Товары в магазине:
 ${catalogText}`;
 
+    const namePromptHint = existingName
+      ? ` Владелец уже указал название: «${existingName}». Опиши товар подробно по фото с учётом этого названия.`
+      : "";
+
     const interaction = await ai.interactions.create({
       model: "gemini-helium",
       input: [
@@ -124,7 +130,7 @@ ${catalogText}`;
         },
         {
           type: "text",
-          text: "Определи товар на фото, опиши его и найди 1–3 самых похожих товара в моей базе.",
+          text: `Определи товар на фото, опиши его и найди 1–3 самых похожих товара в моей базе.${namePromptHint}`,
         },
       ],
       system_instruction: systemInstruction,

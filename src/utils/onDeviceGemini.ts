@@ -132,6 +132,7 @@ export async function identifyWithOnDeviceGemini(
   catalog: OnDeviceCatalogCandidate[],
   opts?: {
     allowDownload?: boolean;
+    existingName?: string;
     onDownloadProgress?: (pct: number) => void;
   }
 ): Promise<IdentifyResult | null> {
@@ -174,15 +175,20 @@ export async function identifyWithOnDeviceGemini(
             .join("\n")
         : "(каталог пуст)";
 
+    const existingName = opts?.existingName?.trim() || "";
+    const nameHint = existingName
+      ? `\nПодсказка: владелец уже назвал этот товар «${existingName}». Сохрани это название или аккуратно уточни его, и обязательно подробно опиши внешний вид по фото.`
+      : "";
+
     const promptText =
       catalog.length > 0
         ? `Определи товар на фото и сравни его с моим каталогом. Верни ТОЛЬКО валидный JSON без пояснений:
-{"detectedName":"короткое название на русском","detectedDescription":"цвет, тип, упаковка, детали на русском","matches":[{"productId":"id из списка","confidence":"high|medium|low","reason":"короткая причина на русском"}]}
+{"detectedName":"короткое название на русском","detectedDescription":"цвет, тип, упаковка, детали на русском","matches":[{"productId":"id из списка","confidence":"high|medium|low","reason":"короткая причина на русском"}]}${nameHint}
 
 Каталог (выбирай только реальные id, не выдумывай):
 ${catalogLines}`
         : `Определи товар на фото для карточки магазина. Верни ТОЛЬКО валидный JSON без пояснений:
-{"detectedName":"короткое название товара на русском (2-5 слов)","detectedDescription":"точное визуальное описание на русском: тип, цвет, форма, упаковка, размер","matches":[]}`;
+{"detectedName":"короткое название товара на русском (2-5 слов)","detectedDescription":"точное визуальное описание на русском: тип, цвет, форма, упаковка, размер","matches":[]}${nameHint}`;
 
     const rawText = await session.prompt([
       {
@@ -195,7 +201,45 @@ ${catalogLines}`
     ]);
 
     const parsed = safeJsonParse(rawText);
-    if (!parsed) return null;
+    if (!parsed) {
+      // Fallback for plain-text responses from on-device Gemini Nano.
+      const lines = rawText
+        .replace(/```[\s\S]*?```/g, "")
+        .split(/\n+/)
+        .map((line) => line.replace(/^[-*•\d.)\s]+/, "").trim())
+        .filter(Boolean);
+      if (lines.length === 0) return null;
+      const first = lines[0];
+      const detectedName =
+        existingName || (first.length <= 70 ? first : first.slice(0, 70).trim());
+      const detectedDescription =
+        lines.length > 1
+          ? lines.slice(1).join(" ").trim()
+          : first.length > 70
+          ? first
+          : "";
+      return {
+        detectedName,
+        detectedDescription,
+        matches: [],
+      };
+    }
+
+    const pickString = (keys: string[]): string => {
+      for (const k of keys) {
+        const val = parsed[k];
+        if (typeof val === "string" && val.trim()) return val.trim();
+      }
+      return "";
+    };
+
+    const parsedName = pickString(["detectedName", "detected_name", "name", "title"]);
+    const parsedDesc = pickString([
+      "detectedDescription",
+      "detected_description",
+      "description",
+      "details",
+    ]);
 
     const validIds = new Set(catalog.map((c) => c.id));
     const rawMatches = Array.isArray(parsed.matches) ? parsed.matches : [];
@@ -217,13 +261,13 @@ ${catalogLines}`
         reason: typeof m.reason === "string" && m.reason.trim() ? m.reason.trim() : "Похожий товар",
       }));
 
+    if (!parsedName && !parsedDesc && matches.length === 0) {
+      return null;
+    }
+
     return {
-      detectedName:
-        typeof parsed.detectedName === "string" && parsed.detectedName.trim()
-          ? parsed.detectedName.trim()
-          : "Новый товар",
-      detectedDescription:
-        typeof parsed.detectedDescription === "string" ? parsed.detectedDescription.trim() : "",
+      detectedName: parsedName || existingName,
+      detectedDescription: parsedDesc,
       matches,
     };
   } catch {

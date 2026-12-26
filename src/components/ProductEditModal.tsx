@@ -20,6 +20,7 @@ import {
   getOnDeviceGeminiStatus,
   identifyWithOnDeviceGemini,
 } from "../utils/onDeviceGemini";
+import { describeProductLocally } from "../utils/visualMatch";
 
 export interface ProductDraft {
   name: string;
@@ -34,6 +35,7 @@ interface ProductEditModalProps {
   isOpen: boolean;
   mode: "create" | "edit";
   product: Product | null;
+  existingProducts?: Product[];
   initialDraft?: Partial<ProductDraft> | null;
   onClose: () => void;
   onSave: (draft: ProductDraft, existingId?: string) => void;
@@ -44,6 +46,7 @@ export function ProductEditModal({
   isOpen,
   mode,
   product,
+  existingProducts = [],
   initialDraft,
   onClose,
   onSave,
@@ -122,6 +125,37 @@ export function ProductEditModal({
     setError(null);
     setHint(null);
 
+    const currentName = name.trim();
+    const otherProducts =
+      mode === "edit" && product
+        ? existingProducts.filter((p) => p.id !== product.id)
+        : existingProducts;
+    const detectedMime =
+      imageDataUrl.match(/^data:([^;]+);base64,/)?.[1] || "image/jpeg";
+
+    const runLocalDescribeFallback = async () => {
+      try {
+        const local = await describeProductLocally(
+          imageDataUrl,
+          currentName,
+          otherProducts
+        );
+        if (!currentName && local.name) {
+          setName(local.name);
+        }
+        if (local.description) {
+          setAiDescription(local.description);
+        }
+        setHint(
+          local.matchedFromCatalog
+            ? "Описание взято у похожего товара локально"
+            : "Описание собрано локально по фото (цвета/детали)"
+        );
+      } catch {
+        setError("Не удалось проанализировать фото — напишите описание вручную");
+      }
+    };
+
     try {
       // 1. Try built-in Gemini Nano on the user's device first (zero keys, zero cost).
       const deviceStatus = await getOnDeviceGeminiStatus();
@@ -135,10 +169,13 @@ export function ProductEditModal({
         }
         const deviceResult = await identifyWithOnDeviceGemini(imageDataUrl, [], {
           allowDownload: true,
+          existingName: currentName,
           onDownloadProgress: (pct) => setHint(`Загрузка Gemini на устройство: ${pct}%`),
         });
         if (deviceResult && (deviceResult.detectedName || deviceResult.detectedDescription)) {
-          if (deviceResult.detectedName) setName(deviceResult.detectedName);
+          if (!currentName && deviceResult.detectedName) {
+            setName(deviceResult.detectedName);
+          }
           if (deviceResult.detectedDescription) {
             setAiDescription(deviceResult.detectedDescription);
           }
@@ -149,7 +186,7 @@ export function ProductEditModal({
 
       // 2. Fallback to optional server AI if configured.
       if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setError("Встроенный Gemini недоступен в этом браузере — напишите название вручную");
+        await runLocalDescribeFallback();
         return;
       }
 
@@ -158,25 +195,27 @@ export function ProductEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           imageBase64: imageDataUrl,
-          mimeType: "image/jpeg",
+          mimeType: detectedMime,
+          existingName: currentName,
           catalog: [],
         }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        setError(
-          response.status === 503
-            ? "Встроенный Gemini недоступен в этом браузере — напишите название вручную"
-            : data?.error || "Не удалось описать фото"
-        );
+        if (response.status === 503) {
+          await runLocalDescribeFallback();
+          return;
+        }
+        await runLocalDescribeFallback();
+        if (data?.error) setHint("Заполнено локально по фото (серверный ИИ недоступен)");
         return;
       }
       const parsed = data as IdentifyResult;
-      if (parsed.detectedName) setName(parsed.detectedName);
+      if (!currentName && parsed.detectedName) setName(parsed.detectedName);
       if (parsed.detectedDescription) setAiDescription(parsed.detectedDescription);
       setHint("Описание заполнено — можно поправить");
     } catch {
-      setError("Встроенный Gemini недоступен — напишите название вручную");
+      await runLocalDescribeFallback();
     } finally {
       setAiLoading(false);
     }

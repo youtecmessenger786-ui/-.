@@ -192,7 +192,7 @@ export function PhotoCheckerModal({
 
   function handleCreateNew() {
     onCreateNewFromPhoto({
-      name: result?.detectedName || "",
+      name: sourceMode === "local-visual" ? "" : result?.detectedName || "",
       aiDescription: result?.detectedDescription || "",
       imageDataUrl: previewUrl || "",
       quantity: 1,
@@ -332,13 +332,25 @@ export function PhotoCheckerModal({
                 <div className="space-y-4">
                   {/* What AI saw or local matching notice */}
                   {sourceMode === "local-visual" ? (
-                    <div className="p-3.5 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl text-xs text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed space-y-2">
-                      <div>
-                        <span className="font-semibold text-[#111827] dark:text-[#F3F4F6]">
-                          Локальное сравнение на вашем устройстве
-                        </span>{" "}
-                        — без интернета и без ключей.
+                    <div className="p-4 bg-[#F6F7F9] dark:bg-[#232731] rounded-xl space-y-1.5">
+                      <div className="text-xs font-semibold text-[#6B7280] dark:text-[#8B93A1]">
+                        Найдено локально на устройстве (без ключей)
                       </div>
+                      {result.detectedName && (
+                        <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
+                          {result.detectedName}
+                        </div>
+                      )}
+                      {result.detectedDescription && (
+                        <p className="text-xs text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
+                          {result.detectedDescription}
+                        </p>
+                      )}
+                      {!result.detectedName && !result.detectedDescription && (
+                        <div className="text-xs text-[#4B5563] dark:text-[#C4CAD4]">
+                          Локальное сравнение без интернета и без ключей.
+                        </div>
+                      )}
                       {canDownloadGemini && previewUrl && (
                         <button
                           type="button"
@@ -347,7 +359,7 @@ export function PhotoCheckerModal({
                               allowDeviceDownload: true,
                             })
                           }
-                          className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+                          className="pt-1 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
                         >
                           Включить встроенный Gemini на этом устройстве
                         </button>
@@ -360,9 +372,11 @@ export function PhotoCheckerModal({
                           ? "Распознано встроенным Gemini на устройстве"
                           : "Распознано на фото"}
                       </div>
-                      <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] mt-0.5">
-                        {result.detectedName}
-                      </div>
+                      {result.detectedName && (
+                        <div className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] mt-0.5">
+                          {result.detectedName}
+                        </div>
+                      )}
                       {result.detectedDescription && (
                         <p className="text-xs text-[#4B5563] dark:text-[#C4CAD4] mt-1 leading-relaxed">
                           {result.detectedDescription}
