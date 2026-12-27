@@ -22,7 +22,6 @@ import {
   getSavedDriveEmail,
   initGoogleAuth,
   isInAppBrowser,
-  refreshDriveTokenSilently,
   signInWithGoogleDrive,
   signOutGoogle,
   type SignInDriveOptions,
@@ -189,7 +188,6 @@ export function DriveSyncModal({
   const [savedEmail, setSavedEmail] = useState<string | null>(() => getSavedDriveEmail());
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [checkingSilent, setCheckingSilent] = useState(false);
 
   const [deviceNameInput, setDeviceNameInput] = useState(() => getDeviceName());
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -229,7 +227,6 @@ export function DriveSyncModal({
         setUser(signedUser);
         setSavedEmail(resolvedEmail);
         setAccessToken(token);
-        setCheckingSilent(false);
         setNeedsReauth(false);
         onConnectionChangeRef.current?.(true, resolvedEmail, false);
       },
@@ -237,20 +234,18 @@ export function DriveSyncModal({
         setUser(null);
         setSavedEmail(null);
         setAccessToken(null);
-        setCheckingSilent(false);
         setBackupMeta(null);
         setHasChecked(false);
         setNeedsReauth(false);
         onConnectionChangeRef.current?.(false, null, false);
       },
-      (rememberedUser, email, isChecking) => {
+      (rememberedUser, email) => {
         const resolvedEmail = rememberedUser?.email || email || getSavedDriveEmail();
         setUser(rememberedUser);
         setSavedEmail(resolvedEmail);
         setAccessToken(null);
-        setCheckingSilent(isChecking);
-        setNeedsReauth(!isChecking);
-        onConnectionChangeRef.current?.(false, resolvedEmail, !isChecking);
+        setNeedsReauth(true);
+        onConnectionChangeRef.current?.(false, resolvedEmail, true);
       },
       (message) => {
         setError(message);
@@ -261,7 +256,7 @@ export function DriveSyncModal({
   }, []);
 
   const checkBackup = useCallback(
-    async (token: string, allowSilentRetry = true) => {
+    async (token: string) => {
       setChecking(true);
       setError(null);
       try {
@@ -273,16 +268,6 @@ export function DriveSyncModal({
       } catch (err) {
         if (err instanceof DriveAuthError) {
           clearCachedAccessToken();
-          if (allowSilentRetry) {
-            const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
-            if (renewed) {
-              setAccessToken(renewed);
-              setNeedsReauth(false);
-              onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
-              await checkBackup(renewed, false);
-              return;
-            }
-          }
           setAccessToken(null);
           setNeedsReauth(true);
           onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
@@ -378,7 +363,6 @@ export function DriveSyncModal({
         setUser(res.user);
         setSavedEmail(res.user.email || options.hintEmail || null);
         setAccessToken(res.accessToken);
-        setCheckingSilent(false);
         setNeedsReauth(false);
         onConnectionChangeRef.current?.(true, res.user.email || null, false);
       } else if (res.status === "redirecting") {
@@ -403,7 +387,6 @@ export function DriveSyncModal({
     setError(null);
     setSuccessMsg(null);
     setNeedsReauth(false);
-    setCheckingSilent(false);
     try {
       await signOutGoogle();
     } finally {
@@ -417,16 +400,15 @@ export function DriveSyncModal({
     }
   }
 
-  async function handleConfirmUpload(allowSilentRetry = true, overrideToken?: string) {
-    const token = overrideToken ?? accessToken;
-    if (!token) return;
+  async function handleConfirmUpload() {
+    if (!accessToken) return;
     setBusyAction("upload");
     setError(null);
     setSuccessMsg(null);
     setConfirmAction(null);
     try {
       const saved = await uploadDriveBackup(
-        token,
+        accessToken,
         {
           version: 1,
           updatedAt: new Date().toISOString(),
@@ -444,15 +426,6 @@ export function DriveSyncModal({
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
-        if (allowSilentRetry) {
-          const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
-          if (renewed) {
-            setAccessToken(renewed);
-            onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
-            await handleConfirmUpload(false, renewed);
-            return;
-          }
-        }
         setAccessToken(null);
         setNeedsReauth(true);
         onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
@@ -469,15 +442,14 @@ export function DriveSyncModal({
     }
   }
 
-  async function handleConfirmDownload(allowSilentRetry = true, overrideToken?: string) {
-    const token = overrideToken ?? accessToken;
-    if (!token || !backupMeta) return;
+  async function handleConfirmDownload() {
+    if (!accessToken || !backupMeta) return;
     setBusyAction("download");
     setError(null);
     setSuccessMsg(null);
     setConfirmAction(null);
     try {
-      const data = await downloadDriveBackup(token, backupMeta.fileId);
+      const data = await downloadDriveBackup(accessToken, backupMeta.fileId);
       await onRestoreData(data.products, data.movements, data.shoppingNotes || []);
       onBackupMetaChangeRef.current?.(backupMeta.fileId, backupMeta.modifiedTime);
       onSyncCompleteRef.current?.();
@@ -485,15 +457,6 @@ export function DriveSyncModal({
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
-        if (allowSilentRetry) {
-          const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
-          if (renewed) {
-            setAccessToken(renewed);
-            onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
-            await handleConfirmDownload(false, renewed);
-            return;
-          }
-        }
         setAccessToken(null);
         setNeedsReauth(true);
         onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
@@ -586,7 +549,7 @@ export function DriveSyncModal({
   }
 
   const accountEmail = user?.email || savedEmail || null;
-  const isBusy = checking || busyAction !== null || isSigningIn || isSyncingNow || checkingSilent;
+  const isBusy = checking || busyAction !== null || isSigningIn || isSyncingNow;
   const isAuthenticated = Boolean(accessToken && (user || savedEmail));
   const hasRememberedAccount = Boolean(user || savedEmail);
   const showReauthPrompt = needsReauth || authExpired;
@@ -724,18 +687,10 @@ export function DriveSyncModal({
                 </div>
               )}
 
-              {checkingSilent ? (
-                <div className="rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] border border-[#99F6E4] dark:border-[#115E59] px-3.5 py-3 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF] flex items-center gap-2.5">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>Автоматически восстанавливаем доступ к Google Drive…</span>
+              {showReauthPrompt && !error && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                  Аккаунт запомнен. Нажмите «Продолжить синхронизацию», чтобы обновить доступ к Google Drive (браузер обновляет его примерно раз в час).
                 </div>
-              ) : (
-                showReauthPrompt &&
-                !error && (
-                  <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
-                    Аккаунт сохранён, но браузер попросил подтвердить доступ к Google Drive одним нажатием.
-                  </div>
-                )
               )}
 
               {error && (

@@ -57,9 +57,8 @@ import { OfflineIndicator } from "./components/OfflineIndicator";
 import { DriveSyncModal, CloudSyncedIcon } from "./components/DriveSyncModal";
 import {
   clearCachedAccessToken,
+  getCachedAccessToken,
   getSavedDriveEmail,
-  getValidAccessToken,
-  refreshDriveTokenSilently,
 } from "./utils/googleAuth";
 import { compressImageFile } from "./utils/image";
 import { identifyPhotoWithCatalog } from "./utils/identifyPhoto";
@@ -268,8 +267,17 @@ export default function App() {
     []
   );
 
-  const runAutoSync = useCallback(async (overrideToken?: string, retriedAuth = false) => {
-    if (!driveConnected && !overrideToken) return;
+  const runAutoSync = useCallback(async () => {
+    if (!driveConnected) return;
+    const token = getCachedAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      setDriveSynced(false);
+      if (driveEmailRef.current) {
+        setDriveAuthExpired(true);
+      }
+      return;
+    }
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     if (autoSyncRunningRef.current) {
       pendingAutoSyncRef.current = true;
@@ -282,18 +290,7 @@ export default function App() {
     setDriveSyncing(true);
     let hadError = false;
     let stopRetries = false;
-    let retryWithToken: string | null = null;
     try {
-      const token = overrideToken || (await getValidAccessToken(driveEmailRef.current));
-      if (!token) {
-        stopRetries = true;
-        setDriveConnected(false);
-        setDriveSynced(false);
-        if (driveEmailRef.current) {
-          setDriveAuthExpired(true);
-        }
-        return;
-      }
       const ownId = deviceIdRef.current;
       const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
       const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
@@ -544,14 +541,6 @@ export default function App() {
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
-        if (!retriedAuth) {
-          const renewed = await refreshDriveTokenSilently(driveEmailRef.current);
-          if (renewed) {
-            retryWithToken = renewed;
-            stopRetries = true;
-            return;
-          }
-        }
         ownSyncFileIdRef.current = null;
         syncFailureCountRef.current = 0;
         pendingAutoSyncRef.current = false;
@@ -567,9 +556,7 @@ export default function App() {
     } finally {
       autoSyncRunningRef.current = false;
       setDriveSyncing(false);
-      if (retryWithToken) {
-        void runAutoSync(retryWithToken, true);
-      } else if (
+      if (
         !stopRetries &&
         pendingAutoSyncRef.current &&
         driveConnected &&
@@ -610,30 +597,25 @@ export default function App() {
     };
   }, [driveConnected, dataVersion, runAutoSync]);
 
-  // Poll peer device deltas every 20s while the app is open & visible, and retry silent reconnect when remembered.
+  // Poll peer device deltas every 20s while the app is open & visible.
   useEffect(() => {
-    if (!driveConnected && !driveAuthExpired) return;
-    const interval = driveConnected
-      ? window.setInterval(() => {
-          if (document.visibilityState === "visible") {
-            void runAutoSync();
-          }
-        }, 20_000)
-      : null;
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") return;
-      if (driveConnected) {
+    if (!driveConnected) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
         void runAutoSync();
-      } else if (driveAuthExpired && driveEmailRef.current) {
-        void refreshDriveTokenSilently(driveEmailRef.current);
+      }
+    }, 20_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void runAutoSync();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      if (interval !== null) window.clearInterval(interval);
+      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [driveAuthExpired, driveConnected, runAutoSync]);
+  }, [driveConnected, runAutoSync]);
 
   // Clean up retry timer on unmount or disconnect.
   useEffect(() => {
@@ -643,19 +625,15 @@ export default function App() {
     return () => clearAutoSyncRetry();
   }, [clearAutoSyncRetry, driveConnected]);
 
-  // Retry queued auto-sync or silent reconnect when internet returns.
+  // Retry queued auto-sync when internet returns.
   useEffect(() => {
-    if (!driveConnected && !driveAuthExpired) return;
+    if (!driveConnected) return;
     const onOnline = () => {
-      if (driveConnected) {
-        void runAutoSync();
-      } else if (driveAuthExpired && driveEmailRef.current) {
-        void refreshDriveTokenSilently(driveEmailRef.current);
-      }
+      void runAutoSync();
     };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
-  }, [driveAuthExpired, driveConnected, runAutoSync]);
+  }, [driveConnected, runAutoSync]);
 
   // Surface IndexedDB write failures as a visible toast.
   useEffect(() => {
