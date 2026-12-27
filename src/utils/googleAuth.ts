@@ -70,16 +70,57 @@ let inFlightSilentRefresh: Promise<string | null> | null = null;
 type AuthListener = (user: User | null, token: string, email: string | null) => void;
 const tokenListeners = new Set<AuthListener>();
 
-function createGoogleProvider(loginHint?: string | null): GoogleAuthProvider {
+interface SignInProviderOptions {
+  loginHint?: string | null;
+  selectAccount?: boolean;
+}
+
+function createGoogleProvider(options: SignInProviderOptions = {}): GoogleAuthProvider {
   const next = new GoogleAuthProvider();
   for (const scope of DRIVE_SCOPES) {
     next.addScope(scope);
   }
-  const cleanHint = loginHint?.trim();
-  if (cleanHint) {
+  const cleanHint = options.loginHint?.trim() || "";
+  if (options.selectAccount || !cleanHint) {
+    // Always let users with multiple Gmail accounts choose explicitly instead of
+    // silently falling back to the phone's default/blocked account.
+    next.setCustomParameters({ prompt: "select_account" });
+  } else {
     next.setCustomParameters({ login_hint: cleanHint });
   }
   return next;
+}
+
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /Telegram|WhatsApp|FBAN|FBAV|Instagram|Line\/|MicroMessenger|\bwv\b/i.test(ua);
+}
+
+async function verifyDriveTokenMatchesEmail(
+  token: string,
+  expectedEmail: string
+): Promise<"match" | "mismatch" | "unknown"> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) return "unknown";
+    const data = (await res.json()) as { user?: { emailAddress?: string } };
+    const actual = data?.user?.emailAddress?.trim().toLowerCase();
+    if (!actual) return "unknown";
+    return actual === expectedEmail.trim().toLowerCase() ? "match" : "mismatch";
+  } catch {
+    return "unknown";
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function setMemoryToken(token: string, expiresInSec?: number | string) {
@@ -152,15 +193,24 @@ function formatAuthError(err: unknown): string {
     return "Нет связи с интернетом. Проверьте подключение и попробуйте снова.";
   }
   if (code === "auth/unauthorized-domain") {
-    return "Этот адрес сайта ещё не разрешён для входа через Google.";
+    return "Этот адрес сайта ещё не разрешён в настройках входа Google.";
   }
   if (code === "auth/popup-blocked") {
     return "Браузер заблокировал окно входа Google. Разрешите всплывающие окна для этого сайта и нажмите снова.";
   }
+  if (code === "auth/user-disabled") {
+    return "Этот Google-аккаунт отключён. Выберите другой Gmail.";
+  }
+  if (code === "auth/account-exists-with-different-credential") {
+    return "Этот Gmail уже привязан другим способом входа. Попробуйте выбрать другой аккаунт.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Вход через Google временно отключён в настройках проекта.";
+  }
   if (err instanceof Error && err.message && !err.message.startsWith("Firebase:")) {
     return err.message;
   }
-  return "Не удалось войти через Google. Попробуйте ещё раз.";
+  return "Не удалось войти через Google. Если видите «Доступ заблокирован», выберите другой Gmail или откройте сайт в обычном браузере (Chrome / Safari).";
 }
 
 function loadGsiScript(): Promise<boolean> {
@@ -255,12 +305,17 @@ export async function refreshDriveTokenSilently(
     return inFlightSilentRefresh;
   }
 
-  const resolvedHint = (
-    hintEmail ||
-    auth.currentUser?.email ||
-    getSavedDriveEmail() ||
-    ""
-  ).trim();
+  const resolvedHint = (hintEmail || getSavedDriveEmail() || "").trim();
+  // Never silently request a token without a known Gmail hint — on multi-account
+  // phones Google could otherwise mint a token for the wrong default Gmail.
+  if (!resolvedHint) return null;
+
+  // If Firebase holds a different email right now, refuse silent refresh so we
+  // never mix data between two Gmail accounts.
+  const fbEmail = auth.currentUser?.email?.trim().toLowerCase();
+  if (fbEmail && fbEmail !== resolvedHint.toLowerCase()) {
+    return null;
+  }
 
   inFlightSilentRefresh = (async () => {
     const loaded = await loadGsiScript();
@@ -268,53 +323,58 @@ export async function refreshDriveTokenSilently(
       return null;
     }
 
-    return new Promise<string | null>((resolve) => {
-      let settled = false;
-      const done = (token: string | null) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        if (token) {
-          notifyTokenListeners(
-            auth.currentUser,
-            token,
-            auth.currentUser?.email || resolvedHint || getSavedDriveEmail()
-          );
-        }
-        resolve(token);
-      };
+    const result = await new Promise<{ token: string; expiresIn?: number | string } | null>(
+      (resolve) => {
+        let settled = false;
+        const done = (value: { token: string; expiresIn?: number | string } | null) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        };
 
-      const timer = window.setTimeout(() => done(null), SILENT_REFRESH_TIMEOUT_MS);
+        const timer = window.setTimeout(() => done(null), SILENT_REFRESH_TIMEOUT_MS);
 
-      try {
-        const tokenClient = window.google!.accounts!.oauth2!.initTokenClient({
-          client_id: clientId,
-          scope: DRIVE_SCOPES.join(" "),
-          hint: resolvedHint || undefined,
-          prompt: "none",
-          callback: (response) => {
-            if (response?.access_token && !response.error) {
-              setMemoryToken(response.access_token, response.expires_in);
-              persistDriveSessionIntent(
-                auth.currentUser?.email || resolvedHint || getSavedDriveEmail()
-              );
-              done(response.access_token);
-            } else {
+        try {
+          const tokenClient = window.google!.accounts!.oauth2!.initTokenClient({
+            client_id: clientId,
+            scope: DRIVE_SCOPES.join(" "),
+            hint: resolvedHint,
+            prompt: "none",
+            callback: (response) => {
+              if (response?.access_token && !response.error) {
+                done({ token: response.access_token, expiresIn: response.expires_in });
+              } else {
+                done(null);
+              }
+            },
+            error_callback: () => {
               done(null);
-            }
-          },
-          error_callback: () => {
-            done(null);
-          },
-        });
-        tokenClient.requestAccessToken({
-          prompt: "none",
-          hint: resolvedHint || undefined,
-        });
-      } catch {
-        done(null);
+            },
+          });
+          tokenClient.requestAccessToken({
+            prompt: "none",
+            hint: resolvedHint,
+          });
+        } catch {
+          done(null);
+        }
       }
-    });
+    );
+
+    if (!result) return null;
+
+    // Double-check the returned token actually belongs to resolvedHint so
+    // multi-Gmail devices never silently sync into the wrong Google Drive.
+    const check = await verifyDriveTokenMatchesEmail(result.token, resolvedHint);
+    if (check === "mismatch") {
+      return null;
+    }
+
+    setMemoryToken(result.token, result.expiresIn);
+    persistDriveSessionIntent(resolvedHint);
+    notifyTokenListeners(auth.currentUser, result.token, resolvedHint);
+    return result.token;
   })().finally(() => {
     inFlightSilentRefresh = null;
   });
@@ -334,7 +394,8 @@ export async function getValidAccessToken(
 export function initGoogleAuth(
   onAuthSuccess: (user: User | null, token: string, email: string | null) => void,
   onAuthCleared: () => void,
-  onNeedsReconnect?: (user: User | null, email: string | null, checkingSilent: boolean) => void
+  onNeedsReconnect?: (user: User | null, email: string | null, checkingSilent: boolean) => void,
+  onAuthError?: (message: string) => void
 ) {
   let active = true;
   let handlingRedirect = true;
@@ -349,13 +410,18 @@ export function initGoogleAuth(
   const runSilentRecovery = (user: User | null, email: string | null) => {
     if (!active || silentAttemptStarted) return;
     silentAttemptStarted = true;
-    onNeedsReconnect?.(user, email, true);
-    void refreshDriveTokenSilently(email).then((token) => {
+    const cleanEmail = email?.trim() || null;
+    if (!cleanEmail) {
+      onNeedsReconnect?.(user, null, false);
+      return;
+    }
+    onNeedsReconnect?.(user, cleanEmail, true);
+    void refreshDriveTokenSilently(cleanEmail).then((token) => {
       if (!active) return;
       if (token) {
-        onAuthSuccess(auth.currentUser || user, token, auth.currentUser?.email || email);
+        onAuthSuccess(auth.currentUser || user, token, cleanEmail);
       } else {
-        onNeedsReconnect?.(auth.currentUser || user, email, false);
+        onNeedsReconnect?.(auth.currentUser || user, cleanEmail, false);
       }
     });
   };
@@ -370,15 +436,19 @@ export function initGoogleAuth(
         onAuthSuccess(result.user, credential.accessToken, result.user.email);
       }
     })
-    .catch(() => {
-      // Ignore redirect errors when no redirect flow was active.
+    .catch((err) => {
+      if (!active) return;
+      const code = getFirebaseErrorCode(err);
+      if (code && code !== "auth/no-auth-event" && code !== "auth/popup-closed-by-user") {
+        onAuthError?.(formatAuthError(err));
+      }
     })
     .finally(() => {
       handlingRedirect = false;
       if (!active || isSigningIn || cachedAccessToken) return;
       const user = auth.currentUser;
-      const savedEmail = user?.email || getSavedDriveEmail();
-      if (user || isDriveSessionEnabled()) {
+      const savedEmail = getSavedDriveEmail() || user?.email || null;
+      if (isDriveSessionEnabled() && savedEmail) {
         runSilentRecovery(user, savedEmail);
       }
     });
@@ -386,24 +456,23 @@ export function initGoogleAuth(
   const unsubAuth = onAuthStateChanged(auth, (user: User | null) => {
     if (!active) return;
 
+    const savedEmail = getSavedDriveEmail();
+
     if (user && cachedAccessToken && !isAccessTokenExpired()) {
-      persistDriveSessionIntent(user.email);
-      onAuthSuccess(user, cachedAccessToken, user.email);
+      onAuthSuccess(user, cachedAccessToken, user.email || savedEmail);
       return;
     }
 
-    if (user) {
-      persistDriveSessionIntent(user.email);
+    if (user && isDriveSessionEnabled()) {
       if (handlingRedirect || isSigningIn) return;
-      runSilentRecovery(user, user.email || getSavedDriveEmail());
+      runSilentRecovery(user, savedEmail || user.email || null);
       return;
     }
 
-    // No Firebase user right now.
+    // No Firebase user or user never completed Drive sign-in successfully.
     if (handlingRedirect || isSigningIn) return;
 
-    if (isDriveSessionEnabled()) {
-      const savedEmail = getSavedDriveEmail();
+    if (isDriveSessionEnabled() && savedEmail) {
       if (cachedAccessToken && !isAccessTokenExpired()) {
         onAuthSuccess(null, cachedAccessToken, savedEmail);
       } else {
@@ -429,11 +498,28 @@ export type SignInDriveResult =
   | { status: "redirecting" }
   | { status: "cancelled" };
 
+export interface SignInDriveOptions {
+  hintEmail?: string | null;
+  selectAccount?: boolean;
+  clearPrevious?: boolean;
+}
+
 export async function signInWithGoogleDrive(
-  hintEmail?: string | null
+  options: SignInDriveOptions = {}
 ): Promise<SignInDriveResult> {
+  if (options.clearPrevious) {
+    // Clear synchronously so popup gesture is preserved on mobile browsers.
+    cachedAccessToken = null;
+    tokenExpiresAt = 0;
+    clearDriveSessionIntent();
+  }
+  const selectAccount = options.selectAccount ?? !options.hintEmail;
+  const provider = createGoogleProvider({
+    loginHint: selectAccount ? null : options.hintEmail,
+    selectAccount,
+  });
+
   isSigningIn = true;
-  const provider = createGoogleProvider(hintEmail || getSavedDriveEmail());
   try {
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);

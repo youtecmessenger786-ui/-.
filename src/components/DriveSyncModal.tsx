@@ -21,9 +21,11 @@ import {
   clearCachedAccessToken,
   getSavedDriveEmail,
   initGoogleAuth,
+  isInAppBrowser,
   refreshDriveTokenSilently,
   signInWithGoogleDrive,
   signOutGoogle,
+  type SignInDriveOptions,
 } from "../utils/googleAuth";
 import {
   DRIVE_BACKUP_FILE_NAME,
@@ -249,6 +251,10 @@ export function DriveSyncModal({
         setCheckingSilent(isChecking);
         setNeedsReauth(!isChecking);
         onConnectionChangeRef.current?.(false, resolvedEmail, !isChecking);
+      },
+      (message) => {
+        setError(message);
+        setIsSigningIn(false);
       }
     );
     return unsubscribe;
@@ -352,16 +358,25 @@ export function DriveSyncModal({
     }
   }
 
-  async function handleSignIn(hintEmail?: string | null) {
+  async function handleSignIn(options: SignInDriveOptions = {}) {
     let redirecting = false;
     setIsSigningIn(true);
     setError(null);
     setSuccessMsg(null);
+    if (options.clearPrevious) {
+      setUser(null);
+      setSavedEmail(null);
+      setAccessToken(null);
+      setBackupMeta(null);
+      setHasChecked(false);
+      setNeedsReauth(false);
+      onConnectionChangeRef.current?.(false, null, false);
+    }
     try {
-      const res = await signInWithGoogleDrive(hintEmail);
+      const res = await signInWithGoogleDrive(options);
       if (res.status === "signed_in") {
         setUser(res.user);
-        setSavedEmail(res.user.email || hintEmail || null);
+        setSavedEmail(res.user.email || options.hintEmail || null);
         setAccessToken(res.accessToken);
         setCheckingSilent(false);
         setNeedsReauth(false);
@@ -649,6 +664,12 @@ export function DriveSyncModal({
                 </div>
               </div>
 
+              {isInAppBrowser() && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                  Вы открыли сайт внутри мессенджера. Google блокирует вход в таких окнах — откройте ссылку в обычном браузере (Chrome или Safari).
+                </div>
+              )}
+
               {error && (
                 <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {error}
@@ -664,7 +685,7 @@ export function DriveSyncModal({
               <button
                 type="button"
                 disabled={isSigningIn}
-                onClick={() => void handleSignIn()}
+                onClick={() => void handleSignIn({ selectAccount: true })}
                 className="w-full h-11 px-4 rounded-xl bg-white dark:bg-[#232731] hover:bg-[#F9FAFB] dark:hover:bg-[#2D323E] active:scale-[0.99] border border-[#D1D5DB] dark:border-[#374151] text-[#1F2937] dark:text-[#F3F4F6] text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-3 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {isSigningIn ? (
@@ -697,6 +718,12 @@ export function DriveSyncModal({
                 </button>
               </div>
 
+              {isInAppBrowser() && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                  Вы открыли сайт внутри мессенджера. Google блокирует вход в таких окнах — откройте ссылку в обычном браузере (Chrome или Safari).
+                </div>
+              )}
+
               {checkingSilent ? (
                 <div className="rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] border border-[#99F6E4] dark:border-[#115E59] px-3.5 py-3 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF] flex items-center gap-2.5">
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -717,19 +744,34 @@ export function DriveSyncModal({
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void handleSignIn(accountEmail)}
-                className="w-full h-11 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-2.5 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {isSigningIn ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>Продолжить синхронизацию</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() =>
+                    void handleSignIn({ hintEmail: accountEmail, selectAccount: false })
+                  }
+                  className="w-full h-11 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-2.5 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isSigningIn ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>Продолжить синхронизацию</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() =>
+                    void handleSignIn({ selectAccount: true, clearPrevious: true })
+                  }
+                  className="w-full h-10 px-4 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  <GoogleLogoMark />
+                  <span>Выбрать другой Gmail</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-4">
