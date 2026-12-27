@@ -1,4 +1,4 @@
-export type AppView = "sale" | "stats";
+export type AppView = "sale" | "stats" | "shopping" | "help";
 
 export interface Product {
   id: string;
@@ -29,10 +29,23 @@ export interface ProductMatch {
   productId: string;
   confidence: "high" | "medium" | "low";
   reason: string;
+  score?: number;
 }
 
 export interface IdentifyResult {
   detectedName: string;
   detectedDescription: string;
   matches: ProductMatch[];
+}
+
+export interface ShoppingNote {
+  id: string;
+  productId?: string;
+  name: string;
+  imageDataUrl?: string;
+  note?: string;
+  quantity?: number;
+  salePrice?: number;
+  purchasePrice?: number;
+  createdAt: string;
 }

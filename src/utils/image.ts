@@ -1,7 +1,7 @@
 export async function compressImageFile(
   file: File,
-  maxSide = 560,
-  quality = 0.78
+  maxSide = 480,
+  quality = 0.72
 ): Promise<{ dataUrl: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

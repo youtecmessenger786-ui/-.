@@ -67,6 +67,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
 
   const metrics = useMemo(() => {
     let revenue = 0;
+    let soldCost = 0;
     let profit = 0;
     let hasMissingBuyPrice = false;
     let soldQty = 0;
@@ -91,6 +92,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
         soldQty += qty;
 
         if (buyPrice > 0 && m.price > 0) {
+          soldCost += qty * buyPrice;
           profit += qty * (m.price - buyPrice);
         } else {
           hasMissingBuyPrice = true;
@@ -129,6 +131,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
 
     return {
       revenue: roundMoney(revenue),
+      soldCost: roundMoney(soldCost),
       profit: roundMoney(profit),
       hasMissingBuyPrice,
       soldQty: roundQty(soldQty),
@@ -164,52 +167,71 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
         ))}
       </div>
 
-      {/* 4-metric summary strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl divide-y lg:divide-y-0 lg:divide-x divide-[#E4E7EC] dark:divide-[#2A2F3A]">
-        <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Выручка</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
+      {/* Vertical list: Выручка → Себестоимость → Остаток → Прибыль */}
+      <section className="bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl divide-y divide-[#E4E7EC] dark:divide-[#2A2F3A] overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6]">
+              Выручка
+            </div>
+            <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums mt-0.5">
+              {formatNumber(metrics.soldQty)} продано
+            </div>
+          </div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6] shrink-0">
             {formatMoney(metrics.revenue)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{formatNumber(metrics.soldQty)}</span> продано
+        </div>
+
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6]">
+              Себестоимость
+            </div>
+            <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums mt-0.5">
+              проданных товаров
+              {metrics.incomingQty > 0 && (
+                <> · закуп +{formatNumber(metrics.incomingQty)} ({formatMoney(metrics.incomingCost)})</>
+              )}
+            </div>
+          </div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6] shrink-0">
+            {formatMoney(metrics.soldCost)}
           </div>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Чистая прибыль</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#0F766E] dark:text-[#2DD4BF]">
-            {formatMoney(metrics.profit)}
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6]">
+              Остаток
+            </div>
+            <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums mt-0.5">
+              в закупе {formatMoney(metrics.stockBuyValue)} · {metrics.outCount} снято · {metrics.lowCount} мало
+            </div>
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1]">
-            {metrics.hasMissingBuyPrice && metrics.soldQty > 0
-              ? "у некоторых нет цены закупа"
-              : "выручка минус закуп"}
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Пополнение за период</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
-            +{formatNumber(metrics.incomingQty)}
-          </div>
-          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{formatMoney(metrics.incomingCost)}</span> · закуп
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">Остаток на складе</div>
-          <div className="mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6]">
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#111827] dark:text-[#F3F4F6] shrink-0">
             {formatMoney(metrics.stockSaleValue)}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
-            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{metrics.outCount}</span> снято ·{" "}
-            <span className="font-mono font-semibold text-[#374151] dark:text-[#C4CAD4]">{metrics.lowCount}</span> мало
+        </div>
+
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3 bg-[#F6FBFA] dark:bg-[#112422]/60">
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-[#0F766E] dark:text-[#2DD4BF]">
+              Прибыль
+            </div>
+            <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
+              {metrics.hasMissingBuyPrice && metrics.soldQty > 0
+                ? "у некоторых нет цены закупа"
+                : "выручка минус себестоимость"}
+            </div>
+          </div>
+          <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-[#0F766E] dark:text-[#2DD4BF] shrink-0">
+            {formatMoney(metrics.profit)}
           </div>
         </div>
       </section>
 
+      {/* Bottom section kept as before */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Top selling items */}
         <section className="lg:col-span-5 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl p-5 space-y-4">

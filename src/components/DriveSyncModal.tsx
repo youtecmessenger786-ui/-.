@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Check,
   Cloud,
   Download,
+  FileDown,
+  FileUp,
   Loader2,
   LogOut,
   RefreshCw,
+  Share2,
   ShieldCheck,
+  Smartphone,
   Upload,
   X,
 } from "lucide-react";
 import type { User } from "firebase/auth";
-import type { Product, StockMovement } from "../types";
+import type { Product, ShoppingNote, StockMovement } from "../types";
 import {
   clearCachedAccessToken,
   initGoogleAuth,
@@ -20,22 +26,40 @@ import {
 import {
   DRIVE_BACKUP_FILE_NAME,
   DriveAuthError,
+  type DriveBackupMeta,
+  type DriveBackupPayload,
   downloadDriveBackup,
   findDriveBackup,
   uploadDriveBackup,
-  type DriveBackupMeta,
 } from "../utils/driveSync";
+import {
+  type ConnectedDeviceInfo,
+  getDeviceName,
+  setDeviceName as persistDeviceName,
+} from "../utils/multiDeviceSync";
 import { formatNumber } from "../utils/format";
 
 interface DriveSyncModalProps {
   isOpen: boolean;
   isSynced: boolean;
+  isSyncingNow?: boolean;
+  authExpired?: boolean;
+  connectedDevices?: ConnectedDeviceInfo[];
+  lastSyncedAt?: string | null;
   products: Product[];
   movements: StockMovement[];
+  shoppingNotes?: ShoppingNote[];
   onClose: () => void;
-  onRestoreData: (products: Product[], movements: StockMovement[]) => Promise<void>;
-  onConnectionChange?: (connected: boolean) => void;
+  onSyncNow?: () => Promise<void>;
+  onDeviceNameChange?: (name: string) => void;
+  onRestoreData: (
+    products: Product[],
+    movements: StockMovement[],
+    shoppingNotes?: ShoppingNote[]
+  ) => Promise<void>;
+  onConnectionChange?: (connected: boolean, email: string | null) => void;
   onSyncComplete?: () => void;
+  onBackupMetaChange?: (fileId: string | null, modifiedTime: string | null) => void;
 }
 
 export function CloudSyncedIcon({ className = "w-4 h-4" }: { className?: string }) {
@@ -56,7 +80,7 @@ export function CloudSyncedIcon({ className = "w-4 h-4" }: { className?: string 
   );
 }
 
-type ConfirmAction = "upload" | "download" | null;
+type ConfirmAction = "upload" | "download" | "importFile" | null;
 
 function formatProductCount(count: number): string {
   const n = Math.abs(Math.floor(count));
@@ -73,6 +97,11 @@ function formatDriveDate(iso: string): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
+  const diffSec = Math.round((Date.now() - date.getTime()) / 1000);
+  if (diffSec < 45 && diffSec >= 0) return "только что";
+  if (diffSec < 3600 && diffSec >= 0) {
+    return `${Math.max(1, Math.floor(diffSec / 60))} мин назад`;
+  }
   return new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",
     month: "short",
@@ -92,11 +121,7 @@ function formatFileSize(bytes: number): string {
 
 function GoogleLogoMark() {
   return (
-    <svg
-      className="w-5 h-5 shrink-0"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-    >
+    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
       <path
         fill="#4285F4"
         d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
@@ -117,37 +142,75 @@ function GoogleLogoMark() {
   );
 }
 
+const NAME_PRESETS = ["Лавка", "Закупки", "Планшет", "Касса"];
+
 export function DriveSyncModal({
   isOpen,
   isSynced,
+  isSyncingNow = false,
+  authExpired = false,
+  connectedDevices = [],
+  lastSyncedAt = null,
   products,
   movements,
+  shoppingNotes = [],
   onClose,
+  onSyncNow,
+  onDeviceNameChange,
   onRestoreData,
   onConnectionChange,
   onSyncComplete,
+  onBackupMetaChange,
 }: DriveSyncModalProps) {
   const onConnectionChangeRef = useRef(onConnectionChange);
   const onSyncCompleteRef = useRef(onSyncComplete);
+  const onBackupMetaChangeRef = useRef(onBackupMetaChange);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     onConnectionChangeRef.current = onConnectionChange;
   }, [onConnectionChange]);
   useEffect(() => {
     onSyncCompleteRef.current = onSyncComplete;
   }, [onSyncComplete]);
+  useEffect(() => {
+    onBackupMetaChangeRef.current = onBackupMetaChange;
+  }, [onBackupMetaChange]);
+
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
+  const [deviceNameInput, setDeviceNameInput] = useState(() => getDeviceName());
+  const [inviteCopied, setInviteCopied] = useState(false);
+
   const [checking, setChecking] = useState(false);
-  const [busyAction, setBusyAction] = useState<"upload" | "download" | null>(null);
+  const [busyAction, setBusyAction] = useState<"upload" | "download" | "importFile" | null>(null);
   const [backupMeta, setBackupMeta] = useState<DriveBackupMeta | null>(null);
   const [hasChecked, setHasChecked] = useState(false);
 
+  const [pendingImport, setPendingImport] = useState<DriveBackupPayload | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
+  const [showFullBackup, setShowFullBackup] = useState(false);
+
+  const localBackupSizeBytes = useMemo(() => {
+    if (!isOpen || !showFullBackup) return 0;
+    try {
+      const json = JSON.stringify({
+        version: 1,
+        updatedAt: "",
+        products,
+        movements,
+        shoppingNotes,
+      });
+      return new Blob([json]).size;
+    } catch {
+      return 0;
+    }
+  }, [isOpen, showFullBackup, products, movements, shoppingNotes]);
 
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
@@ -155,14 +218,14 @@ export function DriveSyncModal({
         setUser(signedUser);
         setAccessToken(token);
         setNeedsReauth(false);
-        onConnectionChangeRef.current?.(true);
+        onConnectionChangeRef.current?.(true, signedUser.email || null);
       },
       () => {
         setUser(null);
         setAccessToken(null);
         setBackupMeta(null);
         setHasChecked(false);
-        onConnectionChangeRef.current?.(false);
+        onConnectionChangeRef.current?.(false, null);
       }
     );
     return unsubscribe;
@@ -174,6 +237,7 @@ export function DriveSyncModal({
     try {
       const meta = await findDriveBackup(token);
       setBackupMeta(meta);
+      onBackupMetaChangeRef.current?.(meta?.fileId ?? null, meta?.modifiedTime ?? null);
       setHasChecked(true);
       setNeedsReauth(false);
     } catch (err) {
@@ -181,13 +245,11 @@ export function DriveSyncModal({
         clearCachedAccessToken();
         setAccessToken(null);
         setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false);
+        onConnectionChangeRef.current?.(false, null);
         setError(err.message);
       } else {
         setError(
-          err instanceof Error
-            ? err.message
-            : "Не удалось проверить Google Drive."
+          err instanceof Error ? err.message : "Не удалось проверить Google Drive."
         );
       }
     } finally {
@@ -198,9 +260,12 @@ export function DriveSyncModal({
   useEffect(() => {
     if (!isOpen) {
       setConfirmAction(null);
+      setPendingImport(null);
       setSuccessMsg(null);
+      setInviteCopied(false);
       return;
     }
+    setDeviceNameInput(getDeviceName());
     if (accessToken) {
       void checkBackup(accessToken);
     }
@@ -219,6 +284,38 @@ export function DriveSyncModal({
 
   if (!isOpen) return null;
 
+  function saveDeviceName(nextName: string) {
+    const cleaned = persistDeviceName(nextName);
+    setDeviceNameInput(cleaned);
+    onDeviceNameChange?.(cleaned);
+  }
+
+  async function handleInviteShare() {
+    const email = user?.email || "";
+    const appUrl = typeof window !== "undefined" ? window.location.origin : "";
+    const text = email
+      ? `Подключись к нашей лавке «Дневник лавки»:\n1. Открой: ${appUrl}\n2. В меню нажми «Подключить устройство»\n3. Войди через общий Gmail: ${email}`
+      : `Открой «Дневник лавки»: ${appUrl}\nЧтобы связать устройства, войди на всех через один и тот же Gmail.`;
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: "Подключение к Дневнику лавки", text });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 2500);
+      setSuccessMsg("Приглашение скопировано — отправьте его в WhatsApp или Telegram.");
+    } catch {
+      setError("Не удалось скопировать текст приглашения.");
+    }
+  }
+
   async function handleSignIn() {
     let redirecting = false;
     setIsSigningIn(true);
@@ -230,7 +327,7 @@ export function DriveSyncModal({
         setUser(res.user);
         setAccessToken(res.accessToken);
         setNeedsReauth(false);
-        onConnectionChangeRef.current?.(true);
+        onConnectionChangeRef.current?.(true, res.user.email || null);
       } else if (res.status === "redirecting") {
         redirecting = true;
       }
@@ -249,6 +346,7 @@ export function DriveSyncModal({
 
   async function handleSignOut() {
     setConfirmAction(null);
+    setPendingImport(null);
     setError(null);
     setSuccessMsg(null);
     setNeedsReauth(false);
@@ -258,8 +356,9 @@ export function DriveSyncModal({
       setUser(null);
       setAccessToken(null);
       setBackupMeta(null);
+      onBackupMetaChangeRef.current?.(null, null);
       setHasChecked(false);
-      onConnectionChangeRef.current?.(false);
+      onConnectionChangeRef.current?.(false, null);
     }
   }
 
@@ -277,19 +376,21 @@ export function DriveSyncModal({
           updatedAt: new Date().toISOString(),
           products,
           movements,
+          shoppingNotes,
         },
         backupMeta?.fileId
       );
       setBackupMeta(saved);
+      onBackupMetaChangeRef.current?.(saved.fileId, saved.modifiedTime);
       setHasChecked(true);
       onSyncCompleteRef.current?.();
-      setSuccessMsg("Копия сохранена в ваш Google Drive.");
+      setSuccessMsg("Полная копия сохранена в ваш Google Drive.");
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
         setAccessToken(null);
         setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false);
+        onConnectionChangeRef.current?.(false, null);
         setError(err.message);
       } else {
         setError(
@@ -311,7 +412,8 @@ export function DriveSyncModal({
     setConfirmAction(null);
     try {
       const data = await downloadDriveBackup(accessToken, backupMeta.fileId);
-      await onRestoreData(data.products, data.movements);
+      await onRestoreData(data.products, data.movements, data.shoppingNotes || []);
+      onBackupMetaChangeRef.current?.(backupMeta.fileId, backupMeta.modifiedTime);
       onSyncCompleteRef.current?.();
       setSuccessMsg("Товары загружены из Google Drive.");
     } catch (err) {
@@ -319,7 +421,7 @@ export function DriveSyncModal({
         clearCachedAccessToken();
         setAccessToken(null);
         setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false);
+        onConnectionChangeRef.current?.(false, null);
         setError(err.message);
       } else {
         setError(
@@ -333,8 +435,87 @@ export function DriveSyncModal({
     }
   }
 
-  const isBusy = checking || busyAction !== null || isSigningIn;
+  function handleExportLocalJson() {
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const payload: DriveBackupPayload = {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        products,
+        movements,
+        shoppingNotes,
+      };
+      const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const dateTag = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = `dnevnik_lavki_${dateTag}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setSuccessMsg("Файл резервной копии скачан на устройство.");
+    } catch {
+      setError("Не удалось создать файл резервной копии.");
+    }
+  }
+
+  async function handleSelectImportFile(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<DriveBackupPayload>;
+      if (!parsed || !Array.isArray(parsed.products)) {
+        setError("Неверный формат файла: выберите копию из «Дневника лавки».");
+        return;
+      }
+      setPendingImport({
+        version: 1,
+        updatedAt:
+          typeof parsed.updatedAt === "string"
+            ? parsed.updatedAt
+            : new Date().toISOString(),
+        products: parsed.products,
+        movements: Array.isArray(parsed.movements) ? parsed.movements : [],
+        shoppingNotes: Array.isArray(parsed.shoppingNotes) ? parsed.shoppingNotes : [],
+      });
+      setConfirmAction("importFile");
+    } catch {
+      setError("Не удалось прочитать JSON-файл. Проверьте, что файл не повреждён.");
+    }
+  }
+
+  async function handleConfirmImportFile() {
+    if (!pendingImport) return;
+    setBusyAction("importFile");
+    setError(null);
+    setSuccessMsg(null);
+    setConfirmAction(null);
+    try {
+      await onRestoreData(
+        pendingImport.products,
+        pendingImport.movements,
+        pendingImport.shoppingNotes || []
+      );
+      setPendingImport(null);
+      setSuccessMsg("Данные восстановлены из файла.");
+    } catch {
+      setError("Не удалось восстановить данные из файла.");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  const isBusy = checking || busyAction !== null || isSigningIn || isSyncingNow;
   const isAuthenticated = Boolean(user && accessToken);
+  const showReauthPrompt = needsReauth || authExpired;
+  const otherDevices = connectedDevices.filter((d) => !d.isCurrentDevice);
+  const shopNotFoundOnDrive =
+    isAuthenticated && hasChecked && !checking && !backupMeta && otherDevices.length === 0;
 
   return (
     <div
@@ -344,24 +525,35 @@ export function DriveSyncModal({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Синхронизация через Google Drive"
+      aria-label="Подключить устройство"
     >
       <div
-        className="w-full max-w-md bg-white dark:bg-[#171A21] rounded-2xl shadow-2xl border border-[#E4E7EC] dark:border-[#2A2F3A] overflow-hidden"
+        className="w-full max-w-md bg-white dark:bg-[#171A21] rounded-2xl shadow-2xl border border-[#E4E7EC] dark:border-[#2A2F3A] overflow-hidden max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-[#2A2F3A] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center shrink-0">
-              {isAuthenticated && isSynced ? (
+            <div className="w-9 h-9 rounded-xl bg-[#E2EFEF] dark:bg-[#133230] text-[#0D746C] dark:text-[#4AD5C8] flex items-center justify-center shrink-0">
+              {isAuthenticated ? (
                 <CloudSyncedIcon className="w-5 h-5" />
               ) : (
-                <Cloud className="w-5 h-5" />
+                <Smartphone className="w-5 h-5" />
               )}
             </div>
-            <h2 className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] truncate">
-              Google Drive
-            </h2>
+            <div>
+              <h2 className="text-base font-bold text-[#0E1E24] dark:text-[#EDF2F4] truncate leading-tight">
+                Подключить устройство
+              </h2>
+              {isAuthenticated && (
+                <p className="text-[11px] font-medium text-[#0D746C] dark:text-[#4AD5C8] leading-tight mt-0.5">
+                  {isSyncingNow
+                    ? "Обновляем данные…"
+                    : isSynced && lastSyncedAt
+                    ? `Обновлено ${formatDriveDate(lastSyncedAt)}`
+                    : "Автообмен каждые 20 сек"}
+                </p>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -377,23 +569,39 @@ export function DriveSyncModal({
         <div className="p-5 space-y-4">
           {!isAuthenticated ? (
             <div className="space-y-4">
-              <div className="space-y-2 text-sm text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
+              <div className="space-y-2.5 text-sm text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
                 <p>
-                  Переносите товары, фото и историю продаж между телефоном и
-                  компьютером напрямую через ваш собственный Google Drive.
+                  Чтобы связать телефон в лавке, планшет и телефон для закупок, войдите на{" "}
+                  <strong className="text-[#0E1E24] dark:text-[#EDF2F4]">всех устройствах</strong>{" "}
+                  в{" "}
+                  <strong className="text-[#0E1E24] dark:text-[#EDF2F4]">
+                    один и тот же Google-аккаунт
+                  </strong>{" "}
+                  (например, общий Gmail магазина).
                 </p>
                 <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] p-3 text-xs text-[#4B5563] dark:text-[#C4CAD4]">
                   <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
                   <span>
-                    Без общих баз и чужих серверов: приложение видит только свой
-                    файл резервной копии на вашем диске.
+                    Без чужих баз и платных серверов: продажи и список покупок объединяются напрямую через ваш личный Google Drive.
                   </span>
                 </div>
               </div>
 
+              {showReauthPrompt && !error && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D]">
+                  Срок входа в Google истёк — войдите снова, чтобы устройства продолжили обмениваться данными.
+                </div>
+              )}
+
               {error && (
                 <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
                   {error}
+                </div>
+              )}
+
+              {successMsg && (
+                <div className="rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] border border-[#99F6E4] dark:border-[#115E59] px-3.5 py-2.5 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF]">
+                  {successMsg}
                 </div>
               )}
 
@@ -409,23 +617,21 @@ export function DriveSyncModal({
                   <GoogleLogoMark />
                 )}
                 <span>
-                  {needsReauth ? "Войти снова через Google" : "Войти через Google"}
+                  {showReauthPrompt ? "Войти снова через Google" : "Войти через Google"}
                 </span>
               </button>
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Account row */}
+              {/* Account row showing exact Gmail prominently */}
               <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
-                    {user?.displayName || user?.email || "Google аккаунт"}
+                  <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
+                    Общий Gmail лавки
                   </p>
-                  {user?.displayName && user?.email && (
-                    <p className="text-xs text-[#6B7280] dark:text-[#8B93A1] truncate">
-                      {user.email}
-                    </p>
-                  )}
+                  <p className="text-sm font-bold text-[#111827] dark:text-[#F3F4F6] truncate">
+                    {user?.email || user?.displayName || "Google аккаунт"}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -438,67 +644,119 @@ export function DriveSyncModal({
                 </button>
               </div>
 
-              {/* Local vs Drive comparison */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-[#E4E7EC] dark:border-[#2A2F3A] bg-white dark:bg-[#232731]/60 p-3">
-                  <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
-                    На устройстве
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-[#111827] dark:text-[#F3F4F6] tabular-nums">
-                    {formatProductCount(products.length)}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#6B7280] dark:text-[#8B93A1] tabular-nums">
-                    {formatNumber(movements.length)} записей истории
+              {/* Wrong Gmail warning when no backup or other device found */}
+              {shopNotFoundOnDrive && (
+                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] p-3 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0 mt-0.5" />
+                  <p className="text-xs text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                    В аккаунте <strong>{user?.email || "этого Google"}</strong> копия лавки пока не найдена. Если вы подключаете второй телефон к уже работающему магазину — проверьте, что вошли в тот же Gmail, что и на первом.
                   </p>
                 </div>
+              )}
 
-                <div className="rounded-xl border border-[#E4E7EC] dark:border-[#2A2F3A] bg-white dark:bg-[#232731]/60 p-3 relative">
-                  <div className="flex items-center justify-between gap-1">
-                    <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
-                      В Google Drive
-                    </p>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => accessToken && void checkBackup(accessToken)}
-                      className="text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] disabled:opacity-40"
-                      aria-label="Обновить статус"
-                      title="Проверить снова"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${checking ? "animate-spin" : ""}`}
-                      />
-                    </button>
-                  </div>
-
-                  {checking && !hasChecked ? (
-                    <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#6B7280] dark:text-[#8B93A1]">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Проверка…
-                    </div>
-                  ) : backupMeta ? (
-                    <>
-                      <p className="mt-1 text-sm font-bold text-[#0F766E] dark:text-[#2DD4BF]">
-                        Копия найдена
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#6B7280] dark:text-[#8B93A1] truncate">
-                        {formatDriveDate(backupMeta.modifiedTime)}
-                        {backupMeta.sizeBytes > 0
-                          ? ` · ${formatFileSize(backupMeta.sizeBytes)}`
-                          : ""}
-                      </p>
-                    </>
-                  ) : !hasChecked ? (
-                    <p className="mt-1 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
-                      Ошибка проверки
-                    </p>
+              {/* Primary invite action + instant sync */}
+              <div className="grid grid-cols-[1fr_auto] gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleInviteShare()}
+                  className="h-11 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all"
+                >
+                  {inviteCopied ? (
+                    <Check className="w-4 h-4 shrink-0" />
                   ) : (
-                    <p className="mt-1 text-xs font-medium text-[#6B7280] dark:text-[#8B93A1]">
-                      Копии пока нет
-                    </p>
+                    <Share2 className="w-4 h-4 shrink-0" />
                   )}
+                  <span>{inviteCopied ? "Скопировано" : "Пригласить в лавку"}</span>
+                </button>
+
+                {onSyncNow && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMsg(null);
+                      void onSyncNow();
+                    }}
+                    className="h-11 w-11 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] inline-flex items-center justify-center transition-colors disabled:opacity-45"
+                    aria-label="Синхронизировать сейчас"
+                    title="Обновить сейчас"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isSyncingNow ? "animate-spin" : ""}`} />
+                  </button>
+                )}
+              </div>
+
+              {/* This device name */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] dark:text-[#8B93A1]">
+                  Имя этого устройства
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={deviceNameInput}
+                    maxLength={32}
+                    onChange={(e) => setDeviceNameInput(e.target.value)}
+                    onBlur={() => saveDeviceName(deviceNameInput)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder="Например: Лавка"
+                    className="flex-1 h-9 px-3 rounded-lg bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] text-sm font-medium text-[#111827] dark:text-[#F3F4F6] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {NAME_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => saveDeviceName(preset)}
+                      className={`h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                        deviceNameInput === preset
+                          ? "bg-[#C8EAE6] dark:bg-[#133A37] text-[#0C5D58] dark:text-[#4AD5C8]"
+                          : "bg-[#F3F4F6] dark:bg-[#232731] text-[#4B5563] dark:text-[#C4CAD4] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E]"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
                 </div>
               </div>
+
+              {/* Connected devices list */}
+              {connectedDevices.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] dark:text-[#8B93A1]">
+                    Устройства в этом Google Drive ({connectedDevices.length})
+                  </p>
+                  <div className="rounded-xl border border-[#E4E7EC] dark:border-[#2A2F3A] divide-y divide-[#E4E7EC] dark:divide-[#2A2F3A] overflow-hidden">
+                    {connectedDevices.map((dev) => (
+                      <div
+                        key={dev.deviceId}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-sm bg-white dark:bg-[#232731]/50"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Smartphone className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF] shrink-0" />
+                          <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
+                            {dev.deviceName}
+                          </span>
+                          {dev.isCurrentDevice && (
+                            <span className="text-[11px] text-[#6B7280] dark:text-[#8B93A1] shrink-0">
+                              (это)
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-[#6B7280] dark:text-[#8B93A1] shrink-0">
+                          {formatDriveDate(dev.updatedAt)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
@@ -512,88 +770,165 @@ export function DriveSyncModal({
                 </div>
               )}
 
-              {/* Explicit inline confirmation step before overwriting Drive or local DB */}
-              {confirmAction ? (
-                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] p-3.5 space-y-3">
-                  <p className="text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
-                    {confirmAction === "upload"
-                      ? backupMeta
-                        ? `Перезаписать файл ${DRIVE_BACKUP_FILE_NAME} в вашем Google Drive (${formatProductCount(
-                            products.length
-                          )})?`
-                        : `Сохранить ${formatProductCount(
-                            products.length
-                          )} и историю в ваш Google Drive?`
-                      : "Заменить текущие товары и историю на этом устройстве копией с Google Drive?"}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmAction(null)}
-                      className="flex-1 h-9 rounded-lg bg-white dark:bg-[#232731] border border-[#D1D5DB] dark:border-[#374151] text-xs font-semibold text-[#374151] dark:text-[#F3F4F6] hover:bg-[#F9FAFB] dark:hover:bg-[#2D323E]"
-                    >
-                      Отмена
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void (confirmAction === "upload"
-                          ? handleConfirmUpload()
-                          : handleConfirmDownload())
-                      }
-                      className={`flex-1 h-9 rounded-lg text-xs font-bold text-white ${
-                        confirmAction === "upload"
-                          ? "bg-[#0F766E] hover:bg-[#115E59]"
-                          : "bg-[#111827] dark:bg-[#F3F4F6] dark:text-[#111827] hover:bg-[#1F2937] dark:hover:bg-white"
-                      }`}
-                    >
-                      {confirmAction === "upload"
-                        ? "Да, сохранить"
-                        : "Да, загрузить"}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setSuccessMsg(null);
-                      setError(null);
-                      setConfirmAction("upload");
-                    }}
-                    className="h-11 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {busyAction === "upload" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Upload className="w-4 h-4" />
-                    )}
-                    <span>Сохранить в Drive</span>
-                  </button>
+              {/* Collapsible full snapshot backup section */}
+              <div className="pt-2 border-t border-[#E4E7EC] dark:border-[#2A2F3A] space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowFullBackup((v) => !v)}
+                  className="w-full flex items-center justify-between text-left text-xs font-semibold text-[#4B5563] dark:text-[#C4CAD4] hover:text-[#111827] dark:hover:text-[#F3F4F6]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5" />
+                    Полная резервная копия на Drive
+                  </span>
+                  <span className="text-[#6B7280] dark:text-[#8B93A1]">
+                    {backupMeta ? formatDriveDate(backupMeta.modifiedTime) : "—"}
+                  </span>
+                </button>
 
-                  <button
-                    type="button"
-                    disabled={isBusy || !backupMeta}
-                    onClick={() => {
-                      setSuccessMsg(null);
-                      setError(null);
-                      setConfirmAction("download");
-                    }}
-                    className="h-11 px-4 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {busyAction === "download" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Download className="w-4 h-4" />
-                    )}
-                    <span>Загрузить с Drive</span>
-                  </button>
-                </div>
-              )}
+                {showFullBackup && confirmAction !== "upload" && confirmAction !== "download" && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-[#6B7280] dark:text-[#8B93A1] leading-snug">
+                      На устройстве: {formatProductCount(products.length)}, {formatNumber(movements.length)} записей
+                      {localBackupSizeBytes > 0 ? ` · ${formatFileSize(localBackupSizeBytes)}` : ""}
+                      {backupMeta && backupMeta.sizeBytes > 0
+                        ? ` · На Drive: ${formatFileSize(backupMeta.sizeBytes)}`
+                        : ""}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setSuccessMsg(null);
+                          setError(null);
+                          setConfirmAction("upload");
+                        }}
+                        className="h-9 px-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45"
+                      >
+                        {busyAction === "upload" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        Сохранить снимок
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || !backupMeta}
+                        onClick={() => {
+                          setSuccessMsg(null);
+                          setError(null);
+                          setConfirmAction("download");
+                        }}
+                        className="h-9 px-3 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45"
+                      >
+                        {busyAction === "download" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        Загрузить снимок
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          {/* Explicit inline confirmation step before overwriting Drive or local DB */}
+          {confirmAction && (
+            <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] p-3.5 space-y-3">
+              <p className="text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                {confirmAction === "upload"
+                  ? backupMeta
+                    ? `Перезаписать полную копию ${DRIVE_BACKUP_FILE_NAME} (${formatProductCount(
+                        products.length
+                      )})?`
+                    : `Сохранить полную копию (${formatProductCount(
+                        products.length
+                      )}) в ваш Google Drive?`
+                  : confirmAction === "download"
+                  ? "Заменить текущие товары и историю на этом устройстве снимком с Google Drive?"
+                  : `Заменить текущие данные содержимым файла (${formatProductCount(
+                      pendingImport?.products.length ?? 0
+                    )}, ${formatNumber(pendingImport?.movements.length ?? 0)} записей)?`}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmAction(null);
+                    setPendingImport(null);
+                  }}
+                  className="flex-1 h-9 rounded-lg bg-white dark:bg-[#232731] border border-[#D1D5DB] dark:border-[#374151] text-xs font-semibold text-[#374151] dark:text-[#F3F4F6] hover:bg-[#F9FAFB] dark:hover:bg-[#2D323E]"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (confirmAction === "upload"
+                      ? handleConfirmUpload()
+                      : confirmAction === "download"
+                      ? handleConfirmDownload()
+                      : handleConfirmImportFile())
+                  }
+                  className={`flex-1 h-9 rounded-lg text-xs font-bold text-white ${
+                    confirmAction === "upload"
+                      ? "bg-[#0F766E] hover:bg-[#115E59]"
+                      : "bg-[#111827] dark:bg-[#F3F4F6] dark:text-[#111827] hover:bg-[#1F2937] dark:hover:bg-white"
+                  }`}
+                >
+                  {confirmAction === "upload"
+                    ? "Да, сохранить"
+                    : confirmAction === "download"
+                    ? "Да, загрузить"
+                    : "Да, восстановить"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Offline local JSON export/import fallback */}
+          <div className="pt-3 border-t border-[#E4E7EC] dark:border-[#2A2F3A] space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] dark:text-[#8B93A1]">
+              Файл на устройстве (без Google)
+            </p>
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void handleSelectImportFile(file);
+              }}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={handleExportLocalJson}
+                className="h-9 px-3 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Скачать копию
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => importFileInputRef.current?.click()}
+                className="h-9 px-3 rounded-xl bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                Из файла
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

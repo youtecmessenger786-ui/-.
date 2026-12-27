@@ -1,13 +1,45 @@
-import type { Product, StockMovement } from "../types";
+import type { Product, ShoppingNote, StockMovement } from "../types";
 
 const DB_NAME = "skladfoto_db_v1";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PRODUCTS = "products";
 const STORE_MOVEMENTS = "movements";
 const STORE_META = "meta";
+const STORE_SHOPPING_NOTES = "shoppingNotes";
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+type DbErrorHandler = (message: string) => void;
+let dbErrorHandler: DbErrorHandler | null = null;
+
+export function setDbErrorHandler(handler: DbErrorHandler | null): void {
+  dbErrorHandler = handler;
+}
+
+function formatDbError(err: unknown): string {
+  const name = err && typeof err === "object" && "name" in err ? String(err.name) : "";
+  if (name === "QuotaExceededError") {
+    return "Не хватает памяти на устройстве — изменение не сохранилось.";
+  }
+  return "Не удалось сохранить данные на устройстве.";
+}
+
+function notifyDbError(err: unknown): void {
+  if (dbErrorHandler) {
+    dbErrorHandler(formatDbError(err));
+  }
+}
+
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
+function resetDbConnection(): void {
+  cachedDbPromise = null;
+}
+
+function getDatabase(): Promise<IDBDatabase> {
+  if (cachedDbPromise) {
+    return cachedDbPromise;
+  }
+
+  cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = () => {
@@ -21,11 +53,52 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: "key" });
       }
+      if (!db.objectStoreNames.contains(STORE_SHOPPING_NOTES)) {
+        db.createObjectStore(STORE_SHOPPING_NOTES, { keyPath: "id" });
+      }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => resetDbConnection();
+      db.onversionchange = () => {
+        db.close();
+        resetDbConnection();
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      resetDbConnection();
+      reject(request.error);
+    };
+
+    request.onblocked = () => {
+      resetDbConnection();
+      reject(new Error("IndexedDB blocked"));
+    };
   });
+
+  return cachedDbPromise;
+}
+
+async function runWriteTx(
+  storeNames: string | string[],
+  action: (tx: IDBTransaction) => void
+): Promise<void> {
+  try {
+    const db = await getDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeNames, "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction error"));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
+      action(tx);
+    });
+  } catch (err) {
+    notifyDbError(err);
+    throw err;
+  }
 }
 
 export function getSeedProducts(): Product[] {
@@ -128,8 +201,9 @@ function normalizeProduct(raw: Product & { minStock?: number }): Product {
 export async function loadAllData(): Promise<{
   products: Product[];
   movements: StockMovement[];
+  shoppingNotes: ShoppingNote[];
 }> {
-  const db = await openDatabase();
+  const db = await getDatabase();
 
   const seeded = await new Promise<boolean>((resolve) => {
     const tx = db.transaction(STORE_META, "readonly");
@@ -140,21 +214,17 @@ export async function loadAllData(): Promise<{
 
   if (!seeded) {
     const seeds = getSeedProducts();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_PRODUCTS, STORE_META], "readwrite");
+    await runWriteTx([STORE_PRODUCTS, STORE_META], (tx) => {
       const pStore = tx.objectStore(STORE_PRODUCTS);
       for (const item of seeds) {
         pStore.put(item);
       }
       tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
     });
-    db.close();
-    return { products: seeds, movements: [] };
+    return { products: seeds, movements: [], shoppingNotes: [] };
   }
 
-  const [rawProducts, movements] = await Promise.all([
+  const [rawProducts, movements, shoppingNotes] = await Promise.all([
     new Promise<Product[]>((resolve, reject) => {
       const tx = db.transaction(STORE_PRODUCTS, "readonly");
       const req = tx.objectStore(STORE_PRODUCTS).getAll();
@@ -167,114 +237,121 @@ export async function loadAllData(): Promise<{
       req.onsuccess = () => resolve((req.result as StockMovement[]) || []);
       req.onerror = () => reject(req.error);
     }),
+    new Promise<ShoppingNote[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_SHOPPING_NOTES, "readonly");
+      const req = tx.objectStore(STORE_SHOPPING_NOTES).getAll();
+      req.onsuccess = () => resolve((req.result as ShoppingNote[]) || []);
+      req.onerror = () => reject(req.error);
+    }),
   ]);
-
-  db.close();
 
   const products = rawProducts.map((p) => normalizeProduct(p));
   products.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   movements.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  shoppingNotes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  return { products, movements };
+  return { products, movements, shoppingNotes };
 }
 
 export async function putProduct(product: Product): Promise<void> {
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_PRODUCTS, "readwrite");
+  await runWriteTx(STORE_PRODUCTS, (tx) => {
     tx.objectStore(STORE_PRODUCTS).put(product);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
-  db.close();
 }
 
 export async function removeProduct(productId: string): Promise<void> {
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_PRODUCTS, "readwrite");
+  await runWriteTx(STORE_PRODUCTS, (tx) => {
     tx.objectStore(STORE_PRODUCTS).delete(productId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
-  db.close();
 }
 
 export async function putMovement(movement: StockMovement): Promise<void> {
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_MOVEMENTS, "readwrite");
+  await runWriteTx(STORE_MOVEMENTS, (tx) => {
     tx.objectStore(STORE_MOVEMENTS).put(movement);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
-  db.close();
 }
 
 export async function removeMovement(movementId: string): Promise<void> {
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_MOVEMENTS, "readwrite");
+  await runWriteTx(STORE_MOVEMENTS, (tx) => {
     tx.objectStore(STORE_MOVEMENTS).delete(movementId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
-  db.close();
+}
+
+export async function putShoppingNote(note: ShoppingNote): Promise<void> {
+  await runWriteTx(STORE_SHOPPING_NOTES, (tx) => {
+    tx.objectStore(STORE_SHOPPING_NOTES).put(note);
+  });
+}
+
+export async function removeShoppingNote(noteId: string): Promise<void> {
+  await runWriteTx(STORE_SHOPPING_NOTES, (tx) => {
+    tx.objectStore(STORE_SHOPPING_NOTES).delete(noteId);
+  });
 }
 
 export async function resetToSeedData(): Promise<{
   products: Product[];
   movements: StockMovement[];
+  shoppingNotes: ShoppingNote[];
 }> {
-  const db = await openDatabase();
   const seeds = getSeedProducts();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([STORE_PRODUCTS, STORE_MOVEMENTS, STORE_META], "readwrite");
-    tx.objectStore(STORE_PRODUCTS).clear();
-    tx.objectStore(STORE_MOVEMENTS).clear();
-    const pStore = tx.objectStore(STORE_PRODUCTS);
-    for (const item of seeds) {
-      pStore.put(item);
+  await runWriteTx(
+    [STORE_PRODUCTS, STORE_MOVEMENTS, STORE_SHOPPING_NOTES, STORE_META],
+    (tx) => {
+      tx.objectStore(STORE_PRODUCTS).clear();
+      tx.objectStore(STORE_MOVEMENTS).clear();
+      tx.objectStore(STORE_SHOPPING_NOTES).clear();
+      const pStore = tx.objectStore(STORE_PRODUCTS);
+      for (const item of seeds) {
+        pStore.put(item);
+      }
+      tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
     }
-    tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
-  return { products: seeds, movements: [] };
+  );
+  return { products: seeds, movements: [], shoppingNotes: [] };
 }
 
 export async function replaceAllData(
   rawProducts: Product[],
-  rawMovements: StockMovement[]
+  rawMovements: StockMovement[],
+  rawShoppingNotes: ShoppingNote[] = []
 ): Promise<{
   products: Product[];
   movements: StockMovement[];
+  shoppingNotes: ShoppingNote[];
 }> {
   const normalizedProducts = rawProducts.map((p) => normalizeProduct(p));
   const cleanMovements = Array.isArray(rawMovements) ? [...rawMovements] : [];
+  const cleanNotes = Array.isArray(rawShoppingNotes) ? [...rawShoppingNotes] : [];
   normalizedProducts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   cleanMovements.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  cleanNotes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([STORE_PRODUCTS, STORE_MOVEMENTS, STORE_META], "readwrite");
-    const pStore = tx.objectStore(STORE_PRODUCTS);
-    const mStore = tx.objectStore(STORE_MOVEMENTS);
-    pStore.clear();
-    mStore.clear();
-    for (const item of normalizedProducts) {
-      pStore.put(item);
+  await runWriteTx(
+    [STORE_PRODUCTS, STORE_MOVEMENTS, STORE_SHOPPING_NOTES, STORE_META],
+    (tx) => {
+      const pStore = tx.objectStore(STORE_PRODUCTS);
+      const mStore = tx.objectStore(STORE_MOVEMENTS);
+      const nStore = tx.objectStore(STORE_SHOPPING_NOTES);
+      pStore.clear();
+      mStore.clear();
+      nStore.clear();
+      for (const item of normalizedProducts) {
+        pStore.put(item);
+      }
+      for (const movement of cleanMovements) {
+        mStore.put(movement);
+      }
+      for (const note of cleanNotes) {
+        nStore.put(note);
+      }
+      tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
     }
-    for (const movement of cleanMovements) {
-      mStore.put(movement);
-    }
-    tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  );
 
-  return { products: normalizedProducts, movements: cleanMovements };
+  return {
+    products: normalizedProducts,
+    movements: cleanMovements,
+    shoppingNotes: cleanNotes,
+  };
 }
-

@@ -335,13 +335,14 @@ export async function matchProductsLocally(
 
   scored.sort((a, b) => b.score - a.score);
 
-  const matches: ProductMatch[] = scored.slice(0, 3).map(({ product, score }) => {
+  const matches: ProductMatch[] = scored.slice(0, 6).map(({ product, score }) => {
     const pct = Math.round(score * 100);
     if (score >= 0.8) {
       return {
         productId: product.id,
         confidence: "high",
         reason: `Совпадение ${pct}% по фото`,
+        score,
       };
     }
     if (score >= 0.68) {
@@ -349,12 +350,14 @@ export async function matchProductsLocally(
         productId: product.id,
         confidence: "medium",
         reason: `Похоже на ${pct}% по цвету и форме`,
+        score,
       };
     }
     return {
       productId: product.id,
       confidence: "low",
       reason: `Сходство ${pct}% — проверьте вручную`,
+      score,
     };
   });
 

@@ -1,24 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BarChart3,
   Camera,
   Cloud,
-  Plus,
+  EyeOff,
+  HelpCircle,
+  Info,
+  Loader2,
+  MoreVertical,
   RotateCcw,
   Search,
+  Share2,
+  ShoppingBag,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
-import type { AppView, Product, StockMovement } from "./types";
+import type { AppView, Product, ShoppingNote, StockMovement } from "./types";
 import {
   loadAllData,
   putMovement,
   putProduct,
+  putShoppingNote,
   removeMovement,
   removeProduct,
+  removeShoppingNote,
   replaceAllData,
   resetToSeedData,
+  setDbErrorHandler,
 } from "./utils/db";
 import {
   formatMoney,
@@ -32,14 +42,48 @@ import {
 } from "./utils/format";
 import { ProductCard } from "./components/ProductCard";
 import { StatsView } from "./components/StatsView";
+import { HelpView } from "./components/HelpView";
 import {
-  ProductEditModal,
-  type ProductDraft,
-} from "./components/ProductEditModal";
-import { PhotoCheckerModal } from "./components/PhotoCheckerModal";
+  type MatchCandidate,
+  MatchPickerScreen,
+} from "./components/MatchPickerScreen";
+import {
+  ShoppingListView,
+  type BoughtNewNoteItem,
+  type BoughtRestockItem,
+} from "./components/ShoppingListView";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { DriveSyncModal, CloudSyncedIcon } from "./components/DriveSyncModal";
+import { clearCachedAccessToken, getCachedAccessToken } from "./utils/googleAuth";
+import { compressImageFile } from "./utils/image";
+import { identifyPhotoWithCatalog } from "./utils/identifyPhoto";
+import {
+  DriveAuthError,
+  downloadDriveBackup,
+  downloadDriveJsonFile,
+  downloadDriveTextFile,
+  findDeviceSyncFiles,
+  findDriveBackup,
+  findDriveFileByName,
+  uploadDriveJsonFile,
+  uploadDriveTextFile,
+} from "./utils/driveSync";
+import {
+  type ConnectedDeviceInfo,
+  DEVICE_SYNC_PREFIX,
+  type DeviceSyncPayload,
+  buildDeviceSyncPayload,
+  computePhotoHash,
+  getDeviceId,
+  getDeviceName,
+  getPhotoFileName,
+  isStaticImageRef,
+  isUntouchedSeedCatalog,
+  loadTombstones,
+  mergeSyncState,
+  saveTombstones,
+} from "./utils/multiDeviceSync";
 
 interface ToastState {
   message: string;
@@ -49,24 +93,60 @@ interface ToastState {
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [shoppingNotes, setShoppingNotes] = useState<ShoppingNote[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [view, setView] = useState<AppView>("sale");
   const [search, setSearch] = useState("");
   const [minusModeOpen, setMinusModeOpen] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
 
-  const [checkerOpen, setCheckerOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [deleteSelectedConfirmOpen, setDeleteSelectedConfirmOpen] = useState(false);
+  const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
+  const [shoppingFocusProductId, setShoppingFocusProductId] = useState<string | null>(
+    null
+  );
+  const [shoppingClearSignal, setShoppingClearSignal] = useState(0);
+  const [shoppingDraftPrefill, setShoppingDraftPrefill] = useState<{
+    name: string;
+    imageDataUrl: string;
+    nonce: number;
+  } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const searchPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoSearchReqIdRef = useRef(0);
+  const [photoMatchState, setPhotoMatchState] = useState<{
+    queryImage: string;
+    loading: boolean;
+    suggestedNewName: string;
+    candidates: MatchCandidate[];
+  } | null>(null);
   const [driveModalOpen, setDriveModalOpen] = useState(false);
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveSynced, setDriveSynced] = useState(false);
-
-  const [editModalOpen, setEditModalOpen] = useState(false);
-  const [editModalMode, setEditModalMode] = useState<"create" | "edit">("create");
-  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [newProductDraft, setNewProductDraft] = useState<Partial<ProductDraft> | null>(
-    null
-  );
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveAuthExpired, setDriveAuthExpired] = useState(false);
+  const [connectedDevices, setConnectedDevices] = useState<ConnectedDeviceInfo[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
+  const deviceIdRef = useRef<string>(getDeviceId());
+  const deviceNameRef = useRef<string>(getDeviceName());
+  const ownSyncFileIdRef = useRef<string | null>(null);
+  const uploadedPhotoHashesRef = useRef<Set<string>>(new Set());
+  const tombstonesRef = useRef(loadTombstones());
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const autoSyncRetryTimerRef = useRef<number | null>(null);
+  const autoSyncRunningRef = useRef(false);
+  const pendingAutoSyncRef = useRef(false);
+  const syncFailureCountRef = useRef(0);
+  const showToastRef = useRef<(next: ToastState) => void>(() => {});
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -76,12 +156,414 @@ export default function App() {
   >({});
   const minusSessionSalesRef = useRef<Record<string, StockMovement[]>>({});
   const productsRef = useRef<Product[]>(products);
+  const movementsRef = useRef<StockMovement[]>(movements);
+  const shoppingNotesRef = useRef<ShoppingNote[]>(shoppingNotes);
   useEffect(() => {
     productsRef.current = products;
   }, [products]);
   useEffect(() => {
+    movementsRef.current = movements;
+  }, [movements]);
+  useEffect(() => {
+    shoppingNotesRef.current = shoppingNotes;
+  }, [shoppingNotes]);
+  useEffect(() => {
     minusSessionSalesRef.current = minusSessionSales;
   }, [minusSessionSales]);
+
+  // Clear highlight timer on unmount.
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Close header overflow menu on outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  // Exit multi-select mode on Escape (closing delete confirm first if open).
+  useEffect(() => {
+    if (!selectMode && !deleteSelectedConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (deleteSelectedConfirmOpen) {
+          setDeleteSelectedConfirmOpen(false);
+        } else {
+          setSelectMode(false);
+          setSelectedIds(new Set());
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectMode, deleteSelectedConfirmOpen]);
+
+  const markDataDirty = useCallback(() => {
+    setDriveSynced(false);
+    pendingAutoSyncRef.current = true;
+    setDataVersion((v) => v + 1);
+  }, []);
+
+  const clearAutoSyncRetry = useCallback(() => {
+    if (autoSyncRetryTimerRef.current !== null) {
+      window.clearTimeout(autoSyncRetryTimerRef.current);
+      autoSyncRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const recordTombstone = useCallback(
+    (kind: "products" | "notes" | "movements", ids: string[]) => {
+      if (ids.length === 0) return;
+      const ts = new Date().toISOString();
+      const next = {
+        products: { ...tombstonesRef.current.products },
+        notes: { ...tombstonesRef.current.notes },
+        movements: { ...tombstonesRef.current.movements },
+      };
+      for (const id of ids) {
+        if (id) next[kind][id] = ts;
+      }
+      tombstonesRef.current = saveTombstones(next);
+    },
+    []
+  );
+
+  const runAutoSync = useCallback(async () => {
+    const token = getCachedAccessToken();
+    if (!token || !driveConnected) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (autoSyncRunningRef.current) {
+      pendingAutoSyncRef.current = true;
+      return;
+    }
+
+    clearAutoSyncRetry();
+    autoSyncRunningRef.current = true;
+    pendingAutoSyncRef.current = false;
+    setDriveSyncing(true);
+    let hadError = false;
+    let stopRetries = false;
+    try {
+      const ownId = deviceIdRef.current;
+      const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
+      const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
+      const ownFileMeta = syncFiles.find((f) => f.name === ownFileName) || null;
+      if (ownFileMeta) {
+        ownSyncFileIdRef.current = ownFileMeta.fileId;
+      }
+
+      // Download delta files written by all OTHER devices signed into the same Gmail.
+      const otherFiles = syncFiles.filter((f) => f.name !== ownFileName);
+      const remotePayloads: DeviceSyncPayload[] = [];
+      const deviceList: ConnectedDeviceInfo[] = [];
+
+      await Promise.all(
+        otherFiles.map(async (file) => {
+          try {
+            const payload = await downloadDriveJsonFile<DeviceSyncPayload>(
+              token,
+              file.fileId
+            );
+            if (payload && payload.deviceId && Array.isArray(payload.products)) {
+              remotePayloads.push(payload);
+              deviceList.push({
+                deviceId: payload.deviceId,
+                deviceName: payload.deviceName || "Устройство",
+                updatedAt: payload.updatedAt || file.modifiedTime,
+                fileId: file.fileId,
+                isCurrentDevice: false,
+              });
+            }
+          } catch {
+            // Skip unreadable peer delta file rather than aborting entire sync.
+          }
+        })
+      );
+
+      let workingProducts = productsRef.current;
+      let workingMovements = movementsRef.current;
+      let workingNotes = shoppingNotesRef.current;
+      let workingTombstones = tombstonesRef.current;
+      let shouldPersist = false;
+      let isSeedOnly = isUntouchedSeedCatalog(
+        workingProducts,
+        workingMovements,
+        workingNotes
+      );
+
+      // Fresh second device: bootstrap from legacy full snapshot if it exists before merging deltas.
+      if (isSeedOnly) {
+        const legacyBackup = await findDriveBackup(token);
+        if (legacyBackup) {
+          const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
+          workingProducts = snapshot.products;
+          workingMovements = snapshot.movements;
+          workingNotes = snapshot.shoppingNotes || [];
+          shouldPersist = true;
+          isSeedOnly = false;
+        } else if (remotePayloads.length > 0) {
+          // Remote deltas exist with no legacy snapshot: clear local demo seeds so real shop loads cleanly.
+          workingProducts = [];
+          workingMovements = [];
+          workingNotes = [];
+          shouldPersist = true;
+          isSeedOnly = false;
+        }
+      }
+
+      // Merge remote delta payloads into local state without losing simultaneous sales.
+      if (remotePayloads.length > 0) {
+        const merged = mergeSyncState({
+          localProducts: workingProducts,
+          localMovements: workingMovements,
+          localNotes: workingNotes,
+          localTombstones: workingTombstones,
+          remotePayloads,
+        });
+        workingProducts = merged.products;
+        workingMovements = merged.movements;
+        workingNotes = merged.shoppingNotes;
+        workingTombstones = merged.tombstones;
+        if (merged.changed) {
+          shouldPersist = true;
+        }
+
+        // Download any missing/changed photos lazily once per hash.
+        if (merged.missingPhotos.length > 0) {
+          const fetchedByProductId = new Map<string, string>();
+          await Promise.all(
+            merged.missingPhotos.map(async ({ productId, hash }) => {
+              const fileName = getPhotoFileName(productId, hash);
+              const meta = await findDriveFileByName(token, fileName);
+              if (!meta) return;
+              try {
+                const text = await downloadDriveTextFile(token, meta.fileId);
+                if (text && text.startsWith("data:image/")) {
+                  fetchedByProductId.set(productId, text);
+                  uploadedPhotoHashesRef.current.add(`${productId}:${hash}`);
+                }
+              } catch {
+                // Retry on next poll.
+              }
+            })
+          );
+          if (fetchedByProductId.size > 0) {
+            workingProducts = workingProducts.map((p) => {
+              const img = fetchedByProductId.get(p.id);
+              return img ? { ...p, imageDataUrl: img } : p;
+            });
+            shouldPersist = true;
+          }
+        }
+
+        if (merged.newRemoteMovementsCount > 0) {
+          showToastRef.current({
+            message: `Обновлено с другого устройства: +${merged.newRemoteMovementsCount} оп.`,
+          });
+        }
+      }
+
+      if (shouldPersist) {
+        const savedLocal = await replaceAllData(
+          workingProducts,
+          workingMovements,
+          workingNotes
+        );
+        productsRef.current = savedLocal.products;
+        movementsRef.current = savedLocal.movements;
+        shoppingNotesRef.current = savedLocal.shoppingNotes;
+        tombstonesRef.current = saveTombstones(workingTombstones);
+        setProducts(savedLocal.products);
+        setMovements(savedLocal.movements);
+        setShoppingNotes(savedLocal.shoppingNotes);
+      }
+
+      // Don't overwrite/pollute Drive with untouched demo seed items from a brand-new phone.
+      const nowIso = new Date().toISOString();
+      if (!isSeedOnly) {
+        // Upload any new/changed local product photos ONCE (never on regular sales!).
+        for (const p of productsRef.current) {
+          if (!p.imageDataUrl || isStaticImageRef(p.imageDataUrl)) continue;
+          const hash = computePhotoHash(p.imageDataUrl);
+          if (!hash) continue;
+          const key = `${p.id}:${hash}`;
+          if (uploadedPhotoHashesRef.current.has(key)) continue;
+          try {
+            await uploadDriveTextFile(
+              token,
+              getPhotoFileName(p.id, hash),
+              p.imageDataUrl
+            );
+            uploadedPhotoHashesRef.current.add(key);
+          } catch {
+            // Will retry on next sync without blocking delta upload.
+          }
+        }
+
+        const ownPayload = buildDeviceSyncPayload({
+          deviceId: ownId,
+          deviceName: deviceNameRef.current,
+          products: productsRef.current,
+          movements: movementsRef.current,
+          shoppingNotes: shoppingNotesRef.current,
+          tombstones: tombstonesRef.current,
+        });
+        const savedOwn = await uploadDriveJsonFile(
+          token,
+          ownFileName,
+          ownPayload,
+          ownSyncFileIdRef.current
+        );
+        ownSyncFileIdRef.current = savedOwn.fileId;
+        deviceList.unshift({
+          deviceId: ownId,
+          deviceName: deviceNameRef.current,
+          updatedAt: ownPayload.updatedAt,
+          fileId: savedOwn.fileId,
+          isCurrentDevice: true,
+        });
+      } else {
+        deviceList.unshift({
+          deviceId: ownId,
+          deviceName: deviceNameRef.current,
+          updatedAt: nowIso,
+          fileId: ownSyncFileIdRef.current || "",
+          isCurrentDevice: true,
+        });
+      }
+
+      deviceList.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      setConnectedDevices(deviceList);
+      setLastSyncedAt(nowIso);
+      syncFailureCountRef.current = 0;
+      if (!pendingAutoSyncRef.current) {
+        setDriveSynced(true);
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearCachedAccessToken();
+        ownSyncFileIdRef.current = null;
+        syncFailureCountRef.current = 0;
+        pendingAutoSyncRef.current = false;
+        stopRetries = true;
+        setDriveConnected(false);
+        setDriveSynced(false);
+        setDriveAuthExpired(true);
+        showToastRef.current({
+          message: "Доступ к Google истёк — войдите снова в «Подключить устройство».",
+        });
+      } else {
+        hadError = true;
+        syncFailureCountRef.current += 1;
+        pendingAutoSyncRef.current = true;
+      }
+    } finally {
+      autoSyncRunningRef.current = false;
+      setDriveSyncing(false);
+      if (
+        !stopRetries &&
+        pendingAutoSyncRef.current &&
+        driveConnected &&
+        (typeof navigator === "undefined" || navigator.onLine)
+      ) {
+        const delayMs = hadError
+          ? Math.min(30_000, 5_000 * 2 ** Math.max(0, syncFailureCountRef.current - 1))
+          : 2_000;
+        clearAutoSyncRetry();
+        autoSyncRetryTimerRef.current = window.setTimeout(() => {
+          autoSyncRetryTimerRef.current = null;
+          void runAutoSync();
+        }, delayMs);
+      }
+    }
+  }, [clearAutoSyncRetry, driveConnected]);
+
+  // Run an immediate sync when user connects Google Drive.
+  useEffect(() => {
+    if (!driveConnected) return;
+    void runAutoSync();
+  }, [driveConnected, runAutoSync]);
+
+  // Debounced delta upload 3s after any local change.
+  useEffect(() => {
+    if (!driveConnected || dataVersion === 0) return;
+    if (autoSyncTimerRef.current !== null) {
+      window.clearTimeout(autoSyncTimerRef.current);
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void runAutoSync();
+    }, 3000);
+    return () => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current);
+      }
+    };
+  }, [driveConnected, dataVersion, runAutoSync]);
+
+  // Poll peer device deltas every 20s while the app is open & visible.
+  useEffect(() => {
+    if (!driveConnected) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void runAutoSync();
+      }
+    }, 20_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void runAutoSync();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [driveConnected, runAutoSync]);
+
+  // Clean up retry timer on unmount or disconnect.
+  useEffect(() => {
+    if (!driveConnected) {
+      clearAutoSyncRetry();
+    }
+    return () => clearAutoSyncRetry();
+  }, [clearAutoSyncRetry, driveConnected]);
+
+  // Retry queued auto-sync when connection returns.
+  useEffect(() => {
+    if (!driveConnected) return;
+    const onOnline = () => {
+      void runAutoSync();
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [driveConnected, runAutoSync]);
+
+  // Surface IndexedDB write failures as a visible toast.
+  useEffect(() => {
+    setDbErrorHandler((message) => {
+      showToastRef.current({ message });
+    });
+    return () => setDbErrorHandler(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -90,6 +572,7 @@ export default function App() {
         if (!active) return;
         setProducts(data.products);
         setMovements(data.movements);
+        setShoppingNotes(data.shoppingNotes);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -104,12 +587,34 @@ export default function App() {
     return [...products].sort((a, b) => priority(a) - priority(b));
   }, [products]);
 
+  const shoppingTotalCount = useMemo(() => {
+    const productIds = new Set(products.map((p) => p.id));
+    const restockIds = new Set<string>();
+    let newNoteCount = 0;
+
+    for (const p of products) {
+      if (isOutOfStock(p) || isLowStock(p)) {
+        restockIds.add(p.id);
+      }
+    }
+    for (const note of shoppingNotes) {
+      if (note.productId && productIds.has(note.productId)) {
+        restockIds.add(note.productId);
+      } else {
+        newNoteCount += 1;
+      }
+    }
+    return restockIds.size + newNoteCount;
+  }, [products, shoppingNotes]);
+
   function setMinusMode(open: boolean) {
     if (open) {
       setFrozenOrderIds(sortedProducts.map((p) => p.id));
       minusSessionSalesRef.current = {};
       setMinusSessionSales({});
-      setConfirmReset(false);
+      setMenuOpen(false);
+      setSelectMode(false);
+      setSelectedIds(new Set());
       setMinusModeOpen(true);
     } else {
       setMinusModeOpen(false);
@@ -133,6 +638,7 @@ export default function App() {
       toastTimerRef.current = null;
     }, 5000);
   }
+  showToastRef.current = showToast;
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -202,7 +708,8 @@ export default function App() {
     );
     setProducts((prev) => prev.map((p) => (p.id === current.id ? updatedProduct : p)));
     setMovements((prev) => [movement, ...prev]);
-    setDriveSynced(false);
+    movementsRef.current = [movement, ...movementsRef.current];
+    markDataDirty();
 
     if (source === "tap" && minusModeOpen) {
       const nextSession = {
@@ -230,7 +737,9 @@ export default function App() {
   async function handleUndoMovement(movement: StockMovement) {
     const target = productsRef.current.find((p) => p.id === movement.productId);
     setMovements((prev) => prev.filter((m) => m.id !== movement.id));
-    setDriveSynced(false);
+    movementsRef.current = movementsRef.current.filter((m) => m.id !== movement.id);
+    recordTombstone("movements", [movement.id]);
+    markDataDirty();
     const currentList = minusSessionSalesRef.current[movement.productId];
     if (currentList) {
       const nextList = currentList.filter((m) => m.id !== movement.id);
@@ -316,7 +825,9 @@ export default function App() {
     productsRef.current = nextProducts;
     setProducts(nextProducts);
     setMovements((prev) => prev.filter((m) => !idsToRemove.has(m.id)));
-    setDriveSynced(false);
+    movementsRef.current = movementsRef.current.filter((m) => !idsToRemove.has(m.id));
+    recordTombstone("movements", Array.from(idsToRemove));
+    markDataDirty();
     setMinusMode(false);
 
     await Promise.all([
@@ -327,199 +838,920 @@ export default function App() {
     showToast({ message: "Продажа отменена — остатки возвращены." });
   }
 
-  function openCreateModal(draft?: Partial<ProductDraft>) {
+  async function openProductInShoppingList(product: Product) {
     setMinusMode(false);
-    setEditModalMode("create");
-    setEditingProduct(null);
-    setNewProductDraft(draft ?? null);
-    setEditModalOpen(true);
-  }
+    setSelectMode(false);
+    setSelectedIds(new Set());
 
-  function openEditModal(product: Product) {
-    setMinusMode(false);
-    setEditModalMode("edit");
-    setEditingProduct(product);
-    setNewProductDraft(null);
-    setEditModalOpen(true);
-  }
+    const alreadyAutoListed = isOutOfStock(product) || isLowStock(product);
+    const hasManualNote = shoppingNotesRef.current.some(
+      (n) => n.productId === product.id
+    );
 
-  async function handleSaveProduct(draft: ProductDraft, existingId?: string) {
-    const now = new Date().toISOString();
-
-    if (existingId) {
-      const prev = products.find((p) => p.id === existingId);
-      if (!prev) return;
-
-      const prevMax = getMaxQuantity(prev);
-      const updated: Product = {
-        ...prev,
-        ...draft,
-        maxQuantity: Math.max(prevMax, draft.quantity),
-        updatedAt: now,
+    if (!alreadyAutoListed && !hasManualNote) {
+      const note: ShoppingNote = {
+        id: generateId(),
+        productId: product.id,
+        name: product.name,
+        imageDataUrl: product.imageDataUrl || undefined,
+        createdAt: new Date().toISOString(),
       };
-      setProducts((list) => list.map((p) => (p.id === existingId ? updated : p)));
-      setDriveSynced(false);
-      await putProduct(updated);
+      shoppingNotesRef.current = [note, ...shoppingNotesRef.current];
+      setShoppingNotes((list) => [note, ...list]);
+      markDataDirty();
+      void putShoppingNote(note);
+    }
 
-      const diff = roundQty(draft.quantity - prev.quantity);
-      if (diff !== 0) {
-        const movement: StockMovement = {
-          id: generateId(),
-          productId: updated.id,
-          productName: updated.name,
-          type: diff < 0 ? "sale" : "incoming",
-          delta: diff,
-          price: updated.salePrice,
-          purchasePrice: updated.purchasePrice,
-          prevMaxQuantity: prevMax,
-          source: "edit",
-          createdAt: now,
-        };
-        setMovements((m) => [movement, ...m]);
-        await putMovement(movement);
-      }
+    setShoppingFocusProductId(product.id);
+    setView("shopping");
+  }
 
-      showToast({ message: `Сохранено: ${updated.name}` });
+  async function handleDeleteShoppingNote(noteId: string) {
+    shoppingNotesRef.current = shoppingNotesRef.current.filter((n) => n.id !== noteId);
+    setShoppingNotes((list) => list.filter((n) => n.id !== noteId));
+    recordTombstone("notes", [noteId]);
+    markDataDirty();
+    await removeShoppingNote(noteId);
+  }
+
+  async function handleSaveInlineNote(input: {
+    id?: string;
+    productId?: string;
+    name: string;
+    imageDataUrl?: string;
+    quantity?: number;
+    purchasePrice?: number;
+    salePrice?: number;
+  }) {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) return;
+
+    if (input.id) {
+      const prev = shoppingNotesRef.current.find((n) => n.id === input.id);
+      if (!prev) return;
+      const updated: ShoppingNote = {
+        ...prev,
+        name: trimmedName,
+        imageDataUrl:
+          input.imageDataUrl !== undefined
+            ? input.imageDataUrl || undefined
+            : prev.imageDataUrl,
+        quantity:
+          typeof input.quantity === "number" && input.quantity > 0
+            ? roundQty(input.quantity)
+            : prev.quantity,
+        purchasePrice:
+          input.purchasePrice !== undefined
+            ? roundMoney(Math.max(0, input.purchasePrice))
+            : prev.purchasePrice,
+        salePrice:
+          input.salePrice !== undefined
+            ? roundMoney(Math.max(0, input.salePrice))
+            : prev.salePrice,
+      };
+      shoppingNotesRef.current = shoppingNotesRef.current.map((n) =>
+        n.id === input.id ? updated : n
+      );
+      setShoppingNotes((list) =>
+        list.map((n) => (n.id === input.id ? updated : n))
+      );
+      markDataDirty();
+      await putShoppingNote(updated);
       return;
     }
 
-    const created: Product = {
-      id: generateId(),
-      ...draft,
-      maxQuantity: draft.quantity,
-      updatedAt: now,
-    };
-
-    setProducts((list) => [created, ...list]);
-    setDriveSynced(false);
-    await putProduct(created);
-
-    if (created.quantity > 0) {
-      const movement: StockMovement = {
-        id: generateId(),
-        productId: created.id,
-        productName: created.name,
-        type: "incoming",
-        delta: created.quantity,
-        price: created.salePrice,
-        purchasePrice: created.purchasePrice,
-        source: "edit",
-        createdAt: now,
-      };
-      setMovements((m) => [movement, ...m]);
-      await putMovement(movement);
+    if (
+      input.productId &&
+      shoppingNotesRef.current.some((n) => n.productId === input.productId)
+    ) {
+      showToast({ message: `Обновлено в списке: ${trimmedName}` });
+      return;
     }
 
-    showToast({ message: `Добавлен: ${created.name}` });
+    const created: ShoppingNote = {
+      id: generateId(),
+      productId: input.productId,
+      name: trimmedName,
+      imageDataUrl: input.imageDataUrl || undefined,
+      quantity:
+        typeof input.quantity === "number" && input.quantity > 0
+          ? roundQty(input.quantity)
+          : 1,
+      purchasePrice:
+        input.purchasePrice !== undefined
+          ? roundMoney(Math.max(0, input.purchasePrice))
+          : undefined,
+      salePrice:
+        input.salePrice !== undefined
+          ? roundMoney(Math.max(0, input.salePrice))
+          : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    shoppingNotesRef.current = [created, ...shoppingNotesRef.current];
+    setShoppingNotes((list) => [created, ...list]);
+    markDataDirty();
+    await putShoppingNote(created);
+    showToast({ message: `В списке: ${created.name}` });
   }
 
-  async function handleDeleteProduct(productId: string) {
-    const target = products.find((p) => p.id === productId);
-    setProducts((list) => list.filter((p) => p.id !== productId));
-    setDriveSynced(false);
-    await removeProduct(productId);
-    if (target) {
-      showToast({ message: `Удалён: ${target.name}` });
+  async function handleUpdateProductInline(
+    productId: string,
+    patch: { name?: string; imageDataUrl?: string; quantity?: number }
+  ) {
+    const prev = productsRef.current.find((p) => p.id === productId);
+    if (!prev) return;
+    const nextName =
+      patch.name !== undefined && patch.name.trim() ? patch.name.trim() : prev.name;
+    const nextImage =
+      patch.imageDataUrl !== undefined ? patch.imageDataUrl : prev.imageDataUrl;
+    const nextQty =
+      typeof patch.quantity === "number" && Number.isFinite(patch.quantity)
+        ? roundQty(Math.max(0, patch.quantity))
+        : prev.quantity;
+    if (
+      nextName === prev.name &&
+      nextImage === prev.imageDataUrl &&
+      nextQty === prev.quantity
+    ) {
+      return;
     }
+
+    const updated: Product = {
+      ...prev,
+      name: nextName,
+      imageDataUrl: nextImage,
+      quantity: nextQty,
+      maxQuantity: Math.max(getMaxQuantity(prev), nextQty),
+      updatedAt: new Date().toISOString(),
+    };
+    productsRef.current = productsRef.current.map((p) =>
+      p.id === productId ? updated : p
+    );
+    setProducts((list) => list.map((p) => (p.id === productId ? updated : p)));
+    markDataDirty();
+    await putProduct(updated);
+    if (nextQty === 0 && prev.quantity > 0) {
+      showToast({ message: `Снят с витрины: ${updated.name}` });
+    } else if (nextQty !== prev.quantity) {
+      showToast({
+        message: `Остаток: ${updated.name} — ${formatNumber(nextQty)}`,
+      });
+    }
+  }
+
+  async function handleSearchPhotoSelect(file: File | undefined) {
+    if (!file || !file.type.startsWith("image/")) return;
+    const reqId = ++photoSearchReqIdRef.current;
+
+    try {
+      const compressed = await compressImageFile(file, 560, 0.8);
+      if (photoSearchReqIdRef.current !== reqId) return;
+
+      setPhotoMatchState({
+        queryImage: compressed.dataUrl,
+        loading: true,
+        suggestedNewName: "",
+        candidates: [],
+      });
+
+      const { text, candidates } = await identifyPhotoWithCatalog(
+        compressed.dataUrl,
+        "",
+        productsRef.current
+      );
+      if (photoSearchReqIdRef.current !== reqId) return;
+
+      setPhotoMatchState({
+        queryImage: compressed.dataUrl,
+        loading: false,
+        suggestedNewName: text,
+        candidates,
+      });
+    } catch {
+      if (photoSearchReqIdRef.current !== reqId) return;
+      setPhotoMatchState(null);
+      showToast({ message: "Не удалось обработать фотографию." });
+    }
+  }
+
+  function handleFocusProduct(product: Product) {
+    setView("sale");
+    setSearch("");
+    setMinusMode(false);
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    window.setTimeout(() => {
+      const target = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-product-id]")
+      ).find((el) => el.dataset.productId === product.id);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      setHighlightedProductId(product.id);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedProductId(null);
+        highlightTimerRef.current = null;
+      }, 2200);
+    }, 80);
+  }
+
+  function handleStartSelect(product: Product) {
+    setMinusMode(false);
+    setMenuOpen(false);
+    setSelectMode(true);
+    setSelectedIds(new Set([product.id]));
+  }
+
+  function handleToggleSelect(productId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+      } else {
+        next.add(productId);
+      }
+      if (next.size === 0) {
+        setSelectMode(false);
+      }
+      return next;
+    });
+  }
+
+  function handleCancelSelect() {
+    setDeleteSelectedConfirmOpen(false);
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }
+
+  async function handleHideSelected() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+
+    const now = new Date().toISOString();
+    const prevSnapshots: Array<{ id: string; quantity: number; updatedAt: string }> = [];
+    const updatedList: Product[] = [];
+    const idSet = new Set(ids);
+
+    const nextProducts = productsRef.current.map((p) => {
+      if (!idSet.has(p.id) || p.quantity === 0) return p;
+      prevSnapshots.push({ id: p.id, quantity: p.quantity, updatedAt: p.updatedAt });
+      const updated: Product = { ...p, quantity: 0, updatedAt: now };
+      updatedList.push(updated);
+      return updated;
+    });
+
+    handleCancelSelect();
+
+    if (updatedList.length === 0) {
+      showToast({
+        message: ids.length === 1 ? "Товар уже снят (0)." : "Выбранные товары уже сняты (0).",
+      });
+      return;
+    }
+
+    productsRef.current = nextProducts;
+    setProducts(nextProducts);
+    markDataDirty();
+    await Promise.all(updatedList.map((p) => putProduct(p)));
+
+    showToast({
+      message:
+        updatedList.length === 1
+          ? `Снят с витрины: ${updatedList[0].name}`
+          : `Снято с витрины: ${updatedList.length}`,
+      undo: () => {
+        const snapMap = new Map(prevSnapshots.map((s) => [s.id, s]));
+        const restoredList: Product[] = [];
+        const restoredAll = productsRef.current.map((p) => {
+          const snap = snapMap.get(p.id);
+          if (!snap) return p;
+          const restored: Product = {
+            ...p,
+            quantity: snap.quantity,
+            updatedAt: new Date().toISOString(),
+          };
+          restoredList.push(restored);
+          return restored;
+        });
+        productsRef.current = restoredAll;
+        setProducts(restoredAll);
+        markDataDirty();
+        void Promise.all(restoredList.map((p) => putProduct(p)));
+        showToast({ message: "Остатки возвращены." });
+      },
+    });
+  }
+
+  async function handleShareSelected() {
+    const selectedProducts = productsRef.current.filter((p) => selectedIds.has(p.id));
+    if (selectedProducts.length === 0) return;
+
+    const lines = selectedProducts.map((p) => {
+      const pricePart = p.salePrice > 0 ? ` — ${formatNumber(p.salePrice)}` : "";
+      const qtyPart =
+        p.quantity === 0 ? " (нет)" : ` (ост. ${formatNumber(p.quantity)})`;
+      return `• ${p.name}${pricePart}${qtyPart}`;
+    });
+    const text = lines.join("\n");
+
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({
+          title: "Дневник лавки",
+          text,
+        });
+        handleCancelSelect();
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast({ message: "Скопировано для отправки." });
+      handleCancelSelect();
+    } catch {
+      showToast({ message: "Не удалось поделиться на этом устройстве." });
+    }
+  }
+
+  async function handleDeleteSelectedConfirmed() {
+    const ids = Array.from(selectedIds);
+    setDeleteSelectedConfirmOpen(false);
+    if (ids.length === 0) {
+      handleCancelSelect();
+      return;
+    }
+
+    const idSet = new Set(ids);
+    const removedCount = productsRef.current.filter((p) => idSet.has(p.id)).length;
+    const singleName =
+      removedCount === 1
+        ? productsRef.current.find((p) => idSet.has(p.id))?.name
+        : undefined;
+    const relatedNoteIds = shoppingNotesRef.current
+      .filter((n) => n.productId && idSet.has(n.productId))
+      .map((n) => n.id);
+
+    productsRef.current = productsRef.current.filter((p) => !idSet.has(p.id));
+    shoppingNotesRef.current = shoppingNotesRef.current.filter(
+      (n) => !n.productId || !idSet.has(n.productId)
+    );
+    setProducts((list) => list.filter((p) => !idSet.has(p.id)));
+    setShoppingNotes((list) =>
+      list.filter((n) => !n.productId || !idSet.has(n.productId))
+    );
+    recordTombstone("products", ids);
+    recordTombstone("notes", relatedNoteIds);
+    markDataDirty();
+    handleCancelSelect();
+
+    await Promise.all([
+      ...ids.map((id) => removeProduct(id)),
+      ...relatedNoteIds.map((id) => removeShoppingNote(id)),
+    ]);
+
+    showToast({
+      message: singleName
+        ? `Удалён: ${singleName}`
+        : `Удалено товаров: ${removedCount}`,
+    });
+  }
+
+  async function handleSendSelectedToList() {
+    if (selectedIds.size === 0) {
+      handleCancelSelect();
+      return;
+    }
+
+    const existingProductNoteIds = new Set(
+      shoppingNotesRef.current
+        .map((n) => n.productId)
+        .filter((id): id is string => Boolean(id))
+    );
+    const now = new Date().toISOString();
+    const toAdd: ShoppingNote[] = [];
+
+    for (const id of selectedIds) {
+      if (existingProductNoteIds.has(id)) continue;
+      const product = productsRef.current.find((p) => p.id === id);
+      if (!product) continue;
+      toAdd.push({
+        id: generateId(),
+        productId: product.id,
+        name: product.name,
+        imageDataUrl: product.imageDataUrl || undefined,
+        createdAt: now,
+      });
+    }
+
+    const sentCount = selectedIds.size;
+    handleCancelSelect();
+
+    if (toAdd.length > 0) {
+      shoppingNotesRef.current = [...toAdd, ...shoppingNotesRef.current];
+      setShoppingNotes((list) => [...toAdd, ...list]);
+      markDataDirty();
+      await Promise.all(toAdd.map((n) => putShoppingNote(n)));
+      showToast({
+        message: `В список отправлено: ${toAdd.length}`,
+      });
+    } else {
+      showToast({
+        message:
+          sentCount === 1
+            ? "Этот товар уже есть в списке."
+            : "Эти товары уже есть в списке.",
+      });
+    }
+  }
+
+  async function handleCommitBoughtItems(
+    restockItems: BoughtRestockItem[],
+    newNoteItems: BoughtNewNoteItem[]
+  ) {
+    if (restockItems.length === 0 && newNoteItems.length === 0) return;
+
+    const now = new Date().toISOString();
+    const updatedProductsMap = new Map<string, Product>();
+    const createdProducts: Product[] = [];
+    const createdMovements: StockMovement[] = [];
+    const noteIdsToRemove = new Set<string>();
+
+    // 1. Apply incoming stock for existing products marked Купил.
+    for (const { product, qty, purchasePrice, salePrice } of restockItems) {
+      const current =
+        updatedProductsMap.get(product.id) ??
+        productsRef.current.find((p) => p.id === product.id) ??
+        product;
+      const safeQty = roundQty(Math.max(0, qty));
+      if (safeQty <= 0) continue;
+
+      const nextPurchasePrice =
+        typeof purchasePrice === "number" && Number.isFinite(purchasePrice)
+          ? roundMoney(Math.max(0, purchasePrice))
+          : current.purchasePrice;
+      const nextSalePrice =
+        typeof salePrice === "number" && Number.isFinite(salePrice)
+          ? roundMoney(Math.max(0, salePrice))
+          : current.salePrice;
+
+      const prevMax = getMaxQuantity(current);
+      const nextQty = roundQty(current.quantity + safeQty);
+      const updated: Product = {
+        ...current,
+        name: product.name || current.name,
+        imageDataUrl: product.imageDataUrl ?? current.imageDataUrl,
+        quantity: nextQty,
+        maxQuantity: Math.max(prevMax, nextQty),
+        purchasePrice: nextPurchasePrice,
+        salePrice: nextSalePrice,
+        updatedAt: now,
+      };
+      updatedProductsMap.set(updated.id, updated);
+
+      createdMovements.push({
+        id: generateId(),
+        productId: current.id,
+        productName: updated.name,
+        type: "incoming",
+        delta: safeQty,
+        price: nextSalePrice,
+        purchasePrice: nextPurchasePrice,
+        prevMaxQuantity: prevMax,
+        source: "checker",
+        createdAt: now,
+      });
+
+      for (const note of shoppingNotesRef.current) {
+        if (note.productId === current.id) {
+          noteIdsToRemove.add(note.id);
+        }
+      }
+    }
+
+    // 2. Convert new-item notes marked Купил straight into products on the shelf.
+    for (const { note, qty, purchasePrice, salePrice } of newNoteItems) {
+      const safeQty = roundQty(Math.max(0, qty));
+      const nextPurchasePrice =
+        typeof purchasePrice === "number" && Number.isFinite(purchasePrice)
+          ? roundMoney(Math.max(0, purchasePrice))
+          : note.purchasePrice ?? 0;
+      const nextSalePrice =
+        typeof salePrice === "number" && Number.isFinite(salePrice)
+          ? roundMoney(Math.max(0, salePrice))
+          : note.salePrice ?? 0;
+
+      const created: Product = {
+        id: generateId(),
+        name: note.name,
+        aiDescription: note.note || "",
+        imageDataUrl: note.imageDataUrl || "",
+        quantity: safeQty,
+        maxQuantity: safeQty,
+        salePrice: nextSalePrice,
+        purchasePrice: nextPurchasePrice,
+        updatedAt: now,
+      };
+      createdProducts.push(created);
+
+      if (safeQty > 0) {
+        createdMovements.push({
+          id: generateId(),
+          productId: created.id,
+          productName: created.name,
+          type: "incoming",
+          delta: safeQty,
+          price: nextSalePrice,
+          purchasePrice: nextPurchasePrice,
+          source: "edit",
+          createdAt: now,
+        });
+      }
+
+      noteIdsToRemove.add(note.id);
+    }
+
+    const nextProducts = [
+      ...createdProducts,
+      ...productsRef.current.map((p) => updatedProductsMap.get(p.id) ?? p),
+    ];
+    const nextMovements = [...createdMovements, ...movementsRef.current];
+    const nextNotes = shoppingNotesRef.current.filter(
+      (n) => !noteIdsToRemove.has(n.id)
+    );
+
+    productsRef.current = nextProducts;
+    movementsRef.current = nextMovements;
+    shoppingNotesRef.current = nextNotes;
+    setProducts(nextProducts);
+    setMovements(nextMovements);
+    setShoppingNotes(nextNotes);
+    recordTombstone("notes", Array.from(noteIdsToRemove));
+    markDataDirty();
+
+    const dbTasks: Promise<void>[] = [];
+    for (const p of updatedProductsMap.values()) {
+      dbTasks.push(putProduct(p));
+    }
+    for (const p of createdProducts) {
+      dbTasks.push(putProduct(p));
+    }
+    for (const m of createdMovements) {
+      dbTasks.push(putMovement(m));
+    }
+    for (const noteId of noteIdsToRemove) {
+      dbTasks.push(removeShoppingNote(noteId));
+    }
+    await Promise.all(dbTasks);
+
+    const totalCommitted = updatedProductsMap.size + createdProducts.length;
+    showToast({
+      message: `На склад добавлено: ${totalCommitted}`,
+    });
+  }
+
+  async function handleResetAll() {
+    const saved = await replaceAllData([], [], []);
+    productsRef.current = saved.products;
+    movementsRef.current = saved.movements;
+    shoppingNotesRef.current = saved.shoppingNotes;
+    setProducts(saved.products);
+    setMovements(saved.movements);
+    setShoppingNotes(saved.shoppingNotes);
+    setSearch("");
+    setResetModalOpen(false);
+    setMinusMode(false);
+    markDataDirty();
+    showToast({ message: "Все товары и история очищены." });
   }
 
   async function handleResetDemo() {
     const data = await resetToSeedData();
     productsRef.current = data.products;
+    movementsRef.current = data.movements;
+    shoppingNotesRef.current = data.shoppingNotes;
     setProducts(data.products);
     setMovements(data.movements);
-    setDriveSynced(false);
+    setShoppingNotes(data.shoppingNotes);
     setSearch("");
-    setConfirmReset(false);
+    setResetModalOpen(false);
     setMinusMode(false);
-    showToast({ message: "Восстановлен пример товаров." });
+    markDataDirty();
+    showToast({ message: "Загружен пример товаров." });
   }
 
   async function handleRestoreFromDrive(
     nextProducts: Product[],
-    nextMovements: StockMovement[]
+    nextMovements: StockMovement[],
+    nextShoppingNotes: ShoppingNote[] = []
   ) {
-    const saved = await replaceAllData(nextProducts, nextMovements);
+    const saved = await replaceAllData(nextProducts, nextMovements, nextShoppingNotes);
     productsRef.current = saved.products;
+    movementsRef.current = saved.movements;
+    shoppingNotesRef.current = saved.shoppingNotes;
+    tombstonesRef.current = saveTombstones({ products: {}, notes: {}, movements: {} });
     setProducts(saved.products);
     setMovements(saved.movements);
+    setShoppingNotes(saved.shoppingNotes);
+    pendingAutoSyncRef.current = false;
     setDriveSynced(true);
     setSearch("");
-    setConfirmReset(false);
+    setResetModalOpen(false);
     setMinusMode(false);
-    showToast({ message: "Данные загружены из Google Drive." });
+    markDataDirty();
+    showToast({ message: "Данные восстановлены." });
+  }
+
+  async function handleClearManualShoppingNotes() {
+    const ids = shoppingNotesRef.current.map((n) => n.id);
+    if (ids.length === 0) {
+      showToast({ message: "Ручных позиций нет." });
+      return;
+    }
+    shoppingNotesRef.current = [];
+    setShoppingNotes([]);
+    recordTombstone("notes", ids);
+    markDataDirty();
+    await Promise.all(ids.map((id) => removeShoppingNote(id)));
+    showToast({ message: "Ручные позиции убраны из списка." });
   }
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] dark:bg-[#0F1115] text-[#111827] dark:text-[#F3F4F6] flex flex-col">
-      {/* Ultra-clean top bar */}
-      <header className="sticky top-0 z-30 bg-white dark:bg-[#171A21] border-b border-[#E4E7EC] dark:border-[#2A2F3A]">
-        <div className="max-w-[1360px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
-          {view === "sale" ? (
-            <span className="text-lg font-extrabold tracking-tight text-[#111827] dark:text-[#F3F4F6] whitespace-nowrap shrink-0">
-              Дневник лавки
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setView("sale")}
-              className="inline-flex items-center gap-1.5 text-sm font-bold text-[#111827] dark:text-[#F3F4F6] hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Отчёт
-            </button>
+    <div className="min-h-screen bg-[#F4F7F8] dark:bg-[#0E1317] text-[#0E1E24] dark:text-[#EDF2F4] flex flex-col">
+      {/* Seamless airy header matching mockup */}
+      <header
+        className={`sticky top-0 z-30 backdrop-blur-md transition-colors ${
+          view === "sale" && selectMode
+            ? "bg-[#E7F4F2]/95 dark:bg-[#132B29]/95 border-b border-[#0D746C]/20"
+            : "bg-[#F4F7F8]/95 dark:bg-[#0E1317]/95"
+        }`}
+      >
+        {view === "sale" && selectMode ? (
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 h-[68px] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={handleCancelSelect}
+                className="h-10 w-10 -ml-1 rounded-2xl text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center shrink-0"
+                aria-label="Отменить выбор"
+                title="Отменить"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <span className="font-mono tabular-nums text-lg font-extrabold text-[#0E1E24] dark:text-[#EDF2F4]">
+                {selectedIds.size}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleShareSelected()}
+                className="h-10 w-10 rounded-2xl text-[#0C5D58] dark:text-[#7CE5DB] hover:bg-[#0D746C]/12 dark:hover:bg-[#4AD5C8]/15 inline-flex items-center justify-center transition-colors"
+                aria-label="Поделиться"
+                title="Поделиться"
+              >
+                <Share2 className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleHideSelected()}
+                className="h-10 w-10 rounded-2xl text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center transition-colors"
+                aria-label="Снять с витрины (0)"
+                title="Снять с витрины (0)"
+              >
+                <EyeOff className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteSelectedConfirmOpen(true)}
+                className="h-10 w-10 rounded-2xl text-[#C23B2B] dark:text-[#FCA5A5] hover:bg-[#C23B2B]/12 inline-flex items-center justify-center transition-colors"
+                aria-label="Удалить навсегда"
+                title="Удалить"
+              >
+                <Trash2 className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 pt-3.5 pb-2 flex items-center justify-between gap-2">
+          {/* Left slot */}
+          <div className="flex items-center shrink-0 min-w-[52px]">
+            {view === "sale" ? (
+              <button
+                type="button"
+                disabled={minusModeOpen || selectMode}
+                onClick={() => {
+                  if (minusModeOpen || selectMode) return;
+                  setMenuOpen(false);
+                  setView("stats");
+                }}
+                className="h-[46px] px-2.5 min-w-[50px] rounded-2xl text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors shrink-0 bg-[#E8EDEF] dark:bg-[#1B2329] hover:bg-[#DCE4E7] dark:hover:bg-[#232D34] text-[#14242B] dark:text-[#EDF2F4] disabled:opacity-40 disabled:cursor-not-allowed"
+                aria-label="Открыть отчёт"
+              >
+                <BarChart3 className="w-[18px] h-[18px] shrink-0" />
+                <span className="leading-none">Отчёт</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setView("sale");
+                }}
+                className="inline-flex items-center gap-2 text-base font-extrabold text-[#0E1E24] dark:text-[#EDF2F4] hover:text-[#0F766E] dark:hover:text-[#4AD5C8] transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+                <span>
+                  {view === "shopping"
+                    ? "Список"
+                    : view === "help"
+                    ? "Как пользоваться"
+                    : "Отчёт"}
+                </span>
+                {view === "shopping" && shoppingTotalCount > 0 && (
+                  <span className="h-5 min-w-[20px] px-1.5 rounded-full bg-[#C8EAE6] dark:bg-[#133A37] text-[#0C5D58] dark:text-[#4AD5C8] text-[11px] font-extrabold font-mono tabular-nums inline-flex items-center justify-center">
+                    {shoppingTotalCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          {/* Center stylized two-line brand title on main screen */}
+          {view === "sale" && (
+            <div className="flex-1 min-w-0 flex flex-col items-center justify-center text-center select-none px-1">
+              <span className="font-['Cormorant_Garamond',Georgia,serif] text-[26px] sm:text-[31px] font-bold italic leading-[0.9] tracking-[0.01em] text-[#0E1E24] dark:text-[#EDF2F4]">
+                Дневник
+              </span>
+              <span className="mt-0.5 text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.34em] pl-[0.34em] leading-none text-[#0D746C] dark:text-[#4AD5C8]">
+                лавки
+              </span>
+            </div>
           )}
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <PWAInstallButton disabled={minusModeOpen} />
-            <button
-              type="button"
-              disabled={minusModeOpen}
-              onClick={() => {
-                if (minusModeOpen) return;
-                setDriveModalOpen(true);
-              }}
-              className={`h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-                driveConnected && driveSynced
-                  ? "bg-[#F0FDFA] dark:bg-[#0D2926] hover:bg-[#CCFBF1] dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF]"
-                  : driveConnected
-                    ? "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#0F766E] dark:text-[#2DD4BF]"
-                    : "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6]"
-              }`}
-              aria-label={
-                driveConnected && driveSynced
-                  ? "Копия в Google Drive сохранена"
-                  : driveConnected
-                    ? "Копия в Google Drive — есть изменения"
-                    : "Копия в Google Drive"
-              }
-              title="Копия в Google Drive"
-            >
-              {driveConnected && driveSynced ? (
-                <CloudSyncedIcon className="w-4 h-4 shrink-0" />
-              ) : (
-                <Cloud className="w-4 h-4 shrink-0" />
+          {/* Right slot */}
+          <div className="flex items-center justify-end gap-1.5 shrink-0 min-w-[52px]">
+            {view === "sale" && (
+              <PWAInstallButton disabled={minusModeOpen || selectMode} />
+            )}
+
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                disabled={view === "sale" && (minusModeOpen || selectMode)}
+                onClick={() => {
+                  if (view === "sale" && (minusModeOpen || selectMode)) return;
+                  setMenuOpen((prev) => !prev);
+                }}
+                className="relative h-[46px] w-10 rounded-2xl bg-[#E8EDEF] dark:bg-[#1B2329] hover:bg-[#DCE4E7] dark:hover:bg-[#232D34] text-[#14242B] dark:text-[#EDF2F4] inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                aria-label="Меню"
+                aria-expanded={menuOpen}
+              >
+                <MoreVertical className="w-5 h-5" />
+                {driveAuthExpired && view !== "shopping" && (
+                  <span
+                    className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#D97706] ring-2 ring-[#E8EDEF] dark:ring-[#1B2329]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {menuOpen && view === "shopping" && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setShoppingClearSignal((n) => n + 1);
+                      showToast({ message: "Отметки «Купил» сняты." });
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-[#F4F7F8] dark:hover:bg-[#1F2930] flex items-center gap-2.5"
+                  >
+                    <RotateCcw className="w-4 h-4 text-[#0D746C] dark:text-[#4AD5C8]" />
+                    Снять все отметки
+                  </button>
+
+                  {shoppingNotes.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void handleClearManualShoppingNotes();
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#C23B2B] dark:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#311416] flex items-center gap-2.5"
+                    >
+                      <X className="w-4 h-4" />
+                      Убрать ручные позиции
+                    </button>
+                  )}
+                </div>
               )}
-              <span>Копия</span>
-            </button>
-            <button
-              type="button"
-              disabled={minusModeOpen}
-              onClick={() => {
-                if (minusModeOpen) return;
-                setView(view === "stats" ? "sale" : "stats");
-              }}
-              className={`h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-                view === "stats"
-                  ? "bg-[#111827] dark:bg-[#F3F4F6] text-white dark:text-[#111827]"
-                  : "bg-[#F3F4F6] dark:bg-[#232731] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6]"
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Отчёт</span>
-            </button>
+
+              {menuOpen && view !== "shopping" && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDriveModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-[#F4F7F8] dark:hover:bg-[#1F2930] flex items-center justify-between gap-2"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      {driveSyncing ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#0D746C] dark:text-[#4AD5C8]" />
+                      ) : driveConnected ? (
+                        <CloudSyncedIcon className="w-4 h-4 text-[#0D746C] dark:text-[#4AD5C8]" />
+                      ) : (
+                        <Cloud className="w-4 h-4 text-[#6C7B82]" />
+                      )}
+                      Подключить устройство
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        driveAuthExpired
+                          ? "text-[#B45309] dark:text-[#FCD34D]"
+                          : driveConnected
+                          ? "text-[#0D746C] dark:text-[#4AD5C8]"
+                          : "text-[#7D8B91]"
+                      }`}
+                    >
+                      {driveAuthExpired
+                        ? "Войти"
+                        : driveSyncing
+                        ? "..."
+                        : driveConnected
+                        ? connectedDevices.length > 1
+                          ? `${connectedDevices.length}`
+                          : "Вкл"
+                        : ""}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setView("help");
+                      window.scrollTo({ top: 0, behavior: "instant" });
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-[#F4F7F8] dark:hover:bg-[#1F2930] flex items-center gap-2.5"
+                  >
+                    <HelpCircle className="w-4 h-4 text-[#6C7B82]" />
+                    Как пользоваться
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setAboutModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm font-medium text-[#0E1E24] dark:text-[#EDF2F4] hover:bg-[#F4F7F8] dark:hover:bg-[#1F2930] flex items-center gap-2.5"
+                  >
+                    <Info className="w-4 h-4 text-[#6C7B82]" />
+                    О приложении
+                  </button>
+
+                  <div className="my-1 border-t border-[#E6ECEE] dark:border-[#26323A]" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setResetModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm font-semibold text-[#C23B2B] dark:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#311416] flex items-center gap-2.5"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Полный сброс
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
+        )}
         <OfflineIndicator />
       </header>
 
@@ -532,37 +1764,48 @@ export default function App() {
       >
         {view === "sale" && (
           <>
-            {/* Search bar with labeled Photo button */}
-            <div className="px-3 sm:px-6 py-3">
+            {/* Airy white search pill with mint По фото button */}
+            <div className="px-4 sm:px-6 pt-2 pb-4">
               <div className="relative w-full">
-                <Search className="w-4 h-4 text-[#6B7280] dark:text-[#8B93A1] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-[18px] h-[18px] text-[#7D8B91] dark:text-[#84959C] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Найти товар..."
-                  className="w-full h-11 pl-11 pr-32 bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl text-sm sm:text-base text-[#111827] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] dark:placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  className="w-full h-12 pl-11 pr-32 bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-[0_1px_2px_rgba(14,30,36,0.04)] text-[15px] text-[#0E1E24] dark:text-[#EDF2F4] placeholder:text-[#8B979D] dark:placeholder:text-[#6E7F87] focus:outline-none focus:ring-2 focus:ring-[#0D746C]/20 focus:border-[#0D746C]"
                 />
                 <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                   {search && (
                     <button
                       type="button"
                       onClick={() => setSearch("")}
-                      className="h-8 w-8 text-[#6B7280] dark:text-[#8B93A1] hover:text-[#111827] dark:hover:text-[#F3F4F6] rounded-xl inline-flex items-center justify-center"
+                      className="h-9 w-9 text-[#7D8B91] dark:text-[#84959C] hover:text-[#0E1E24] dark:hover:text-[#EDF2F4] rounded-xl inline-flex items-center justify-center"
                       aria-label="Очистить поиск"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   )}
+                  <input
+                    ref={searchPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      void handleSearchPhotoSelect(file);
+                    }}
+                  />
                   <button
                     type="button"
-                    disabled={minusModeOpen}
+                    disabled={minusModeOpen || selectMode}
                     onClick={() => {
-                      if (minusModeOpen) return;
-                      setCheckerOpen(true);
+                      if (minusModeOpen || selectMode) return;
+                      searchPhotoInputRef.current?.click();
                     }}
-                    className="h-8 px-2.5 sm:px-3 bg-[#CCFBF1]/80 dark:bg-[#0D2926] hover:bg-[#99F6E4]/80 dark:hover:bg-[#134E4A] text-[#0F766E] dark:text-[#2DD4BF] rounded-xl inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    aria-label="Проверить товар по фото"
+                    className="h-9 px-3 bg-[#C8EAE6] dark:bg-[#133A37] hover:bg-[#B4E0DB] dark:hover:bg-[#194A46] text-[#0C5D58] dark:text-[#4AD5C8] rounded-xl inline-flex items-center gap-1.5 text-[13px] font-bold whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label="Найти товар по фото"
                   >
                     <Camera className="w-4 h-4 shrink-0" />
                     <span>По фото</span>
@@ -572,39 +1815,44 @@ export default function App() {
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-2 px-3 sm:px-6">
+              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3 px-4 sm:px-6">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="aspect-[3/4] rounded-xl bg-[#E5E7EB] dark:bg-[#232731] animate-pulse"
+                    className="aspect-[4/5] rounded-2xl bg-[#E4EAEB] dark:bg-[#1B2329] animate-pulse"
                   />
                 ))}
               </div>
             ) : filteredProducts.length === 0 ? (
-              <div className="px-3 sm:px-6">
-                <div className="bg-white dark:bg-[#171A21] border border-[#E4E7EC] dark:border-[#2A2F3A] rounded-2xl p-10 text-center">
-                  <p className="text-base font-bold text-[#111827] dark:text-[#F3F4F6]">
+              <div className="px-4 sm:px-6">
+                <div className="bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl p-10 text-center">
+                  <p className="text-base font-bold text-[#0E1E24] dark:text-[#EDF2F4]">
                     {products.length === 0 ? "Товаров пока нет" : "Ничего не найдено"}
                   </p>
-                  <p className="mt-1.5 text-sm text-[#6B7280] dark:text-[#8B93A1]">
+                  <p className="mt-1.5 text-sm text-[#6C7B82] dark:text-[#84959C]">
                     {products.length === 0
-                      ? "Нажмите «По фото» в поиске или «+ Товар» внизу."
+                      ? "Откройте «Список» внизу, чтобы добавить первый товар."
                       : "Попробуйте другое название или найдите по фото."}
                   </p>
                 </div>
               </div>
             ) : (
-              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-2 px-3 sm:px-6">
+              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3 px-4 sm:px-6">
                 {filteredProducts.map((product) => (
                   <ProductCard
                     key={product.id}
                     product={product}
                     isMinusOpen={minusModeOpen}
+                    isSelectMode={selectMode}
+                    isSelected={selectedIds.has(product.id)}
+                    isHighlighted={highlightedProductId === product.id}
                     sessionCount={minusSessionSales[product.id]?.length ?? 0}
                     onToggleMinus={handleToggleMinus}
                     onSellOne={(p) => void applyQuantityDelta(p, -1, "tap")}
                     onUndoTap={handleUndoCardTap}
-                    onEdit={openEditModal}
+                    onEdit={(p) => void openProductInShoppingList(p)}
+                    onLongPress={handleStartSelect}
+                    onToggleSelect={handleToggleSelect}
                   />
                 ))}
               </section>
@@ -619,54 +1867,41 @@ export default function App() {
             onUndoMovement={(m) => void handleUndoMovement(m)}
           />
         )}
+
+        {view === "shopping" && (
+          <ShoppingListView
+            products={products}
+            movements={movements}
+            shoppingNotes={shoppingNotes}
+            focusProductId={shoppingFocusProductId}
+            onFocusHandled={() => setShoppingFocusProductId(null)}
+            draftPrefill={shoppingDraftPrefill}
+            onDraftPrefillHandled={() => setShoppingDraftPrefill(null)}
+            clearChecksSignal={shoppingClearSignal}
+            onCommitBoughtItems={(restockItems, newNoteItems) =>
+              void handleCommitBoughtItems(restockItems, newNoteItems)
+            }
+            onSaveNote={(note) => void handleSaveInlineNote(note)}
+            onUpdateProduct={(productId, patch) =>
+              void handleUpdateProductInline(productId, patch)
+            }
+            onDeleteNote={(noteId) => void handleDeleteShoppingNote(noteId)}
+          />
+        )}
+
+        {view === "help" && <HelpView />}
       </main>
 
-      <footer className="max-w-[1360px] w-full mx-auto px-3 sm:px-6 pb-6 pt-3 text-xs text-[#6B7280] dark:text-[#8B93A1] flex flex-wrap items-center justify-between gap-2">
-        <span>Нажмите число на фото, чтобы продать</span>
-
-        {confirmReset && !minusModeOpen ? (
-          <div className="inline-flex items-center gap-2">
-            <span className="text-[#374151] dark:text-[#C4CAD4] font-medium">Стереть всё?</span>
-            <button
-              type="button"
-              onClick={() => void handleResetDemo()}
-              className="px-2.5 py-1 bg-[#B91C1C] hover:bg-[#991B1B] text-white font-semibold rounded-md"
-            >
-              Да
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmReset(false)}
-              className="px-2.5 py-1 bg-[#E5E7EB] dark:bg-[#232731] hover:bg-[#D1D5DB] dark:hover:bg-[#2D323E] text-[#111827] dark:text-[#F3F4F6] font-semibold rounded-md"
-            >
-              Нет
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            disabled={minusModeOpen}
-            onClick={() => {
-              if (!minusModeOpen) setConfirmReset(true);
-            }}
-            className="inline-flex items-center gap-1 hover:text-[#111827] dark:hover:text-[#F3F4F6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Сбросить пример
-          </button>
-        )}
-      </footer>
-
-      {/* Bottom frozen sell bar (cancel X / totals / Done) while sell mode is active, otherwise New Product (+) FAB */}
+      {/* Bottom floating deep-teal sell/send bar or circular Список button */}
       {view === "sale" && minusModeOpen ? (
         <div
           data-card-action="true"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-md bg-[#111827] text-white rounded-full p-2 shadow-xl flex items-center justify-between gap-2.5"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-md bg-[#0D1E26] text-white rounded-full p-2 shadow-[0_12px_32px_rgba(13,30,38,0.32)] flex items-center justify-between gap-2.5"
         >
           <button
             type="button"
             onClick={() => void handleCancelSellSession()}
-            className="h-10 w-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 text-white inline-flex items-center justify-center transition-transform shrink-0"
+            className="h-10 w-10 rounded-full bg-white/12 hover:bg-white/22 active:scale-95 text-white inline-flex items-center justify-center transition-transform shrink-0"
             aria-label="Отменить продажу"
             title="Отменить всю продажу"
           >
@@ -674,40 +1909,80 @@ export default function App() {
           </button>
 
           <div className="flex items-baseline justify-center gap-2 min-w-0 flex-1">
-            <span className="text-xs sm:text-sm font-medium text-white/80 whitespace-nowrap">
-              <span className="font-mono tabular-nums font-bold text-white">
-                {formatNumber(sessionTotals.qty)}
-              </span>{" "}
-              выбрано
+            <span className="font-mono tabular-nums text-base sm:text-lg font-extrabold text-white whitespace-nowrap">
+              {formatNumber(sessionTotals.qty)}
             </span>
-            {sessionTotals.sum > 0 && (
+            {sessionTotals.sum > 0 ? (
               <>
-                <span className="text-white/40" aria-hidden="true">·</span>
+                <span className="text-white/45" aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-base sm:text-lg font-extrabold text-white truncate">
                   {formatMoney(sessionTotals.sum)}
                 </span>
               </>
+            ) : (
+              <span className="text-xs sm:text-sm font-medium text-white/75 whitespace-nowrap">
+                выбрано
+              </span>
             )}
           </div>
 
           <button
             type="button"
             onClick={() => setMinusMode(false)}
-            className="h-10 px-5 rounded-full bg-[#0F766E] hover:bg-[#115E59] active:scale-95 text-white text-sm font-bold transition-transform whitespace-nowrap shrink-0"
+            className="h-10 px-6 rounded-full bg-[#0D8A7E] hover:bg-[#0F766E] active:scale-95 text-white text-sm font-bold transition-transform whitespace-nowrap shrink-0"
           >
-            {sessionTotals.qty > 0 ? "Продать" : "Готово"}
+            {sessionTotals.qty > 0 ? "Продано" : "Готово"}
+          </button>
+        </div>
+      ) : view === "sale" && selectMode ? (
+        <div
+          data-card-action="true"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-md bg-[#0D1E26] text-white rounded-full p-2 shadow-[0_12px_32px_rgba(13,30,38,0.32)] flex items-center justify-between gap-2.5"
+        >
+          <button
+            type="button"
+            onClick={handleCancelSelect}
+            className="h-10 w-10 rounded-full bg-white/12 hover:bg-white/22 active:scale-95 text-white inline-flex items-center justify-center transition-transform shrink-0"
+            aria-label="Отменить выбор"
+            title="Отменить выбор"
+          >
+            <X className="w-5 h-5 stroke-[2.25]" />
+          </button>
+
+          <div className="flex items-baseline justify-center gap-2 min-w-0 flex-1">
+            <span className="font-mono tabular-nums text-base sm:text-lg font-extrabold text-white whitespace-nowrap">
+              {selectedIds.size}
+            </span>
+            <span className="text-xs sm:text-sm font-medium text-white/75 whitespace-nowrap">
+              выбрано
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleSendSelectedToList()}
+            className="h-10 px-6 rounded-full bg-[#0D8A7E] hover:bg-[#0F766E] active:scale-95 text-white text-sm font-bold transition-transform whitespace-nowrap shrink-0"
+          >
+            В список
           </button>
         </div>
       ) : (
         view === "sale" && (
           <button
             type="button"
-            onClick={() => openCreateModal()}
-            className="fixed bottom-5 right-4 sm:right-6 z-30 h-12 px-4 bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.96] text-white rounded-full shadow-lg inline-flex items-center gap-1.5 text-sm font-bold transition-transform"
-            aria-label="Добавить товар"
+            onClick={() => setView("shopping")}
+            className="fixed bottom-5 right-4 sm:right-6 z-30 h-[60px] w-[60px] bg-[#0D746C] hover:bg-[#0B5F58] active:scale-[0.95] text-white rounded-full shadow-[0_8px_24px_rgba(13,116,108,0.35)] flex flex-col items-center justify-center gap-0.5 transition-transform"
+            aria-label="Открыть список покупок"
           >
-            <Plus className="w-5 h-5 stroke-[2.5]" />
-            <span>Товар</span>
+            <ShoppingBag className="w-5 h-5 stroke-[2.1]" />
+            <span className="text-[10px] font-semibold leading-none tracking-tight">
+              Список
+            </span>
+            {shoppingTotalCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 h-5 min-w-[20px] px-1 rounded-full bg-[#0D1E26] border-2 border-[#F4F7F8] dark:border-[#0E1317] text-white text-[10px] font-extrabold font-mono tabular-nums inline-flex items-center justify-center">
+                {shoppingTotalCount}
+              </span>
+            )}
           </button>
         )
       )}
@@ -716,7 +1991,7 @@ export default function App() {
       {toast && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-md bg-[#111827] text-white rounded-xl px-4 py-3 shadow-lg flex items-center justify-between gap-3 ${
-            view === "sale" ? "bottom-22" : "bottom-5"
+            view === "sale" || view === "shopping" ? "bottom-22" : "bottom-5"
           }`}
         >
           <span className="text-sm font-medium leading-snug">{toast.message}</span>
@@ -743,40 +2018,215 @@ export default function App() {
         </div>
       )}
 
-      <ProductEditModal
-        isOpen={editModalOpen}
-        mode={editModalMode}
-        product={editingProduct}
-        existingProducts={products}
-        initialDraft={newProductDraft}
-        onClose={() => setEditModalOpen(false)}
-        onSave={(draft, existingId) => void handleSaveProduct(draft, existingId)}
-        onDelete={(id) => void handleDeleteProduct(id)}
-      />
-
-      <PhotoCheckerModal
-        isOpen={checkerOpen}
-        products={products}
-        onClose={() => setCheckerOpen(false)}
-        onQuickIncoming={(product, addQty) =>
-          void applyQuantityDelta(product, addQty, "checker")
-        }
-        onCreateNewFromPhoto={(draft) => openCreateModal(draft)}
-      />
+      {photoMatchState && (
+        <MatchPickerScreen
+          queryImage={photoMatchState.queryImage}
+          suggestedNewName={photoMatchState.suggestedNewName}
+          candidates={photoMatchState.candidates}
+          loading={photoMatchState.loading}
+          onRetake={() => searchPhotoInputRef.current?.click()}
+          onSelectProduct={(product) => {
+            photoSearchReqIdRef.current += 1;
+            setPhotoMatchState(null);
+            handleFocusProduct(product);
+          }}
+          onAddAsNew={(suggestedName) => {
+            const img = photoMatchState.queryImage;
+            photoSearchReqIdRef.current += 1;
+            setPhotoMatchState(null);
+            setMinusMode(false);
+            setSelectMode(false);
+            setSelectedIds(new Set());
+            setShoppingDraftPrefill({
+              name: suggestedName,
+              imageDataUrl: img,
+              nonce: Date.now(),
+            });
+            setView("shopping");
+          }}
+          onClose={() => {
+            photoSearchReqIdRef.current += 1;
+            setPhotoMatchState(null);
+          }}
+        />
+      )}
 
       <DriveSyncModal
         isOpen={driveModalOpen}
         isSynced={driveSynced}
+        isSyncingNow={driveSyncing}
+        authExpired={driveAuthExpired}
+        connectedDevices={connectedDevices}
+        lastSyncedAt={lastSyncedAt}
         products={products}
         movements={movements}
+        shoppingNotes={shoppingNotes}
         onClose={() => setDriveModalOpen(false)}
+        onSyncNow={() => runAutoSync()}
+        onDeviceNameChange={(name) => {
+          deviceNameRef.current = name;
+          markDataDirty();
+        }}
         onRestoreData={handleRestoreFromDrive}
         onConnectionChange={(connected) => {
           setDriveConnected(connected);
-          if (!connected) setDriveSynced(false);
+          if (connected) {
+            setDriveAuthExpired(false);
+          } else {
+            setDriveSynced(false);
+            setConnectedDevices([]);
+            setLastSyncedAt(null);
+            ownSyncFileIdRef.current = null;
+            syncFailureCountRef.current = 0;
+          }
         }}
-        onSyncComplete={() => setDriveSynced(true)}
+        onSyncComplete={() => {
+          pendingAutoSyncRef.current = false;
+          syncFailureCountRef.current = 0;
+          setDriveAuthExpired(false);
+          setDriveSynced(true);
+          setLastSyncedAt(new Date().toISOString());
+        }}
       />
+
+      {/* Full Reset modal */}
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setResetModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Полный сброс"
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-3xl p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h2 className="text-lg font-extrabold text-[#0E1E24] dark:text-[#EDF2F4]">
+                Полный сброс
+              </h2>
+              <p className="text-sm text-[#5B6B73] dark:text-[#8FA0A8] leading-relaxed">
+                Удалить все товары и историю продаж только на этом устройстве? Если подключён общий Google Drive, при следующем обмене данные снова подтянутся с других устройств.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleResetAll()}
+                className="w-full h-11 rounded-2xl bg-[#C23B2B] hover:bg-[#A83123] text-white text-sm font-bold transition-colors"
+              >
+                Стереть всё
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResetDemo()}
+                className="w-full h-11 rounded-2xl bg-[#EDF1F2] dark:bg-[#1F2930] hover:bg-[#E1E7E9] dark:hover:bg-[#27343D] text-[#0E1E24] dark:text-[#EDF2F4] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Загрузить пример товаров
+              </button>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="w-full h-10 rounded-2xl text-[#5B6B73] dark:text-[#8FA0A8] hover:text-[#0E1E24] dark:hover:text-[#EDF2F4] text-sm font-semibold"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* About app modal */}
+      {aboutModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setAboutModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="О приложении"
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-3xl p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-[#0E1E24] dark:text-[#EDF2F4]">
+                Дневник лавки
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAboutModalOpen(false)}
+                className="h-8 w-8 rounded-full hover:bg-[#EEF2F3] dark:hover:bg-[#1F2930] inline-flex items-center justify-center text-[#5B6B73]"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-[#35464E] dark:text-[#C8D4DA] leading-relaxed">
+              Простой учёт товаров и продаж с фото. Работает прямо на вашем устройстве — в том числе без интернета.
+            </p>
+            <p className="text-xs text-[#6C7B82] dark:text-[#84959C] leading-relaxed">
+              Общих баз и чужих серверов нет: в разделе <strong>«Подключить устройство»</strong> можно связать несколько телефонов или ПК через один общий Gmail (обмен идёт файлами изменений через ваш личный Google Drive) или сохранить копию в JSON прямо на устройстве.
+            </p>
+            <p className="text-xs text-[#6C7B82] dark:text-[#84959C] leading-relaxed">
+              При нажатии <strong>«✨»</strong> или отсутствии локального совпадения при поиске по фото используется ИИ (встроенный на устройстве или серверный при наличии интернета) — отправляется только сжатое фото для подсказки названия.
+            </p>
+            <button
+              type="button"
+              onClick={() => setAboutModalOpen(false)}
+              className="w-full h-11 rounded-2xl bg-[#EDF1F2] dark:bg-[#1F2930] hover:bg-[#E1E7E9] dark:hover:bg-[#27343D] text-[#0E1E24] dark:text-[#EDF2F4] text-sm font-bold"
+            >
+              Закрыть
+            </button>
+          </div>
+        </div>
+      )}
+      {/* Delete selected products confirmation modal */}
+      {deleteSelectedConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setDeleteSelectedConfirmOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Удалить выбранные товары"
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-3xl p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h2 className="text-lg font-extrabold text-[#0E1E24] dark:text-[#EDF2F4]">
+                {selectedIds.size === 1
+                  ? "Удалить товар?"
+                  : `Удалить товары (${selectedIds.size})?`}
+              </h2>
+              <p className="text-sm text-[#5B6B73] dark:text-[#8FA0A8] leading-relaxed">
+                {selectedIds.size === 1
+                  ? "Товар будет удалён со склада навсегда."
+                  : "Выбранные товары будут удалены со склада навсегда."}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteSelectedConfirmOpen(false)}
+                className="flex-1 h-11 rounded-2xl bg-[#EDF1F2] dark:bg-[#1F2930] hover:bg-[#E1E7E9] dark:hover:bg-[#27343D] text-[#0E1E24] dark:text-[#EDF2F4] text-sm font-semibold"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteSelectedConfirmed()}
+                className="flex-1 h-11 rounded-2xl bg-[#C23B2B] hover:bg-[#A83123] text-white text-sm font-bold"
+              >
+                Удалить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -13,11 +13,44 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === "production";
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-helium";
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { "User-Agent": "aistudio-build" } },
 });
+
+// Simple in-memory sliding-window rate limiter to protect GEMINI_API_KEY quota.
+const RATE_WINDOW_MINUTE_MS = 60_000;
+const RATE_LIMIT_PER_MINUTE = 15;
+const RATE_WINDOW_HOUR_MS = 60 * 60_000;
+const RATE_LIMIT_PER_HOUR = 200;
+const requestHits = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const prev = requestHits.get(ip) || [];
+  const recentHour = prev.filter((ts) => now - ts < RATE_WINDOW_HOUR_MS);
+  const recentMinute = recentHour.filter((ts) => now - ts < RATE_WINDOW_MINUTE_MS);
+
+  if (recentMinute.length >= RATE_LIMIT_PER_MINUTE || recentHour.length >= RATE_LIMIT_PER_HOUR) {
+    requestHits.set(ip, recentHour);
+    return true;
+  }
+
+  recentHour.push(now);
+  requestHits.set(ip, recentHour);
+
+  // Opportunistic cleanup so map cannot grow unbounded on long-running instances.
+  if (requestHits.size > 5000) {
+    for (const [key, timestamps] of requestHits.entries()) {
+      const alive = timestamps.filter((ts) => now - ts < RATE_WINDOW_HOUR_MS);
+      if (alive.length === 0) requestHits.delete(key);
+      else requestHits.set(key, alive);
+    }
+  }
+  return false;
+}
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
@@ -65,25 +98,44 @@ function safeJsonParse(text: string | undefined): Record<string, unknown> | null
   }
 }
 
-interface CatalogCandidate {
-  id: string;
-  name: string;
-  aiDescription: string;
-  quantity: number;
-  maxQuantity: number;
-  salePrice: number;
-}
+const MAX_BASE64_LENGTH = 900_000; // ~675 KB binary image limit
 
 const app = express();
-app.use(express.json({ limit: "15mb" }));
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "1mb" }));
+
+// Clean Russian error response for oversized payloads.
+app.use(
+  (
+    err: { type?: string; status?: number },
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err?.type === "entity.too.large" || err?.status === 413) {
+      res.status(413).json({ error: "Фото слишком большое. Попробуйте снять ещё раз." });
+      return;
+    }
+    next(err);
+  }
+);
 
 app.post("/api/identify-product", async (req, res) => {
+  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+  if (isRateLimited(clientIp)) {
+    res.status(429).json({
+      error: "Слишком много запросов подряд. Подождите минуту и попробуйте снова.",
+    });
+    return;
+  }
+
   try {
     const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64 : "";
     const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType : "image/jpeg";
     const existingName =
-      typeof req.body?.existingName === "string" ? req.body.existingName.trim() : "";
-    const catalog: CatalogCandidate[] = Array.isArray(req.body?.catalog) ? req.body.catalog : [];
+      typeof req.body?.existingName === "string"
+        ? req.body.existingName.trim().slice(0, 120)
+        : "";
 
     if (!imageBase64) {
       res.status(400).json({ error: "Не выбрано фото товара." });
@@ -94,34 +146,21 @@ app.post("/api/identify-product", async (req, res) => {
     const safeMime = allowedMime.includes(mimeType) ? mimeType : "image/jpeg";
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
 
-    const catalogText =
-      catalog.length > 0
-        ? catalog
-            .slice(0, 200)
-            .map(
-              (item) =>
-                `id="${item.id}" | название="${item.name}" | описание="${item.aiDescription}" | остаток=${item.quantity} | макс=${item.maxQuantity}`
-            )
-            .join("\n")
-        : "(в базе пока нет товаров)";
+    if (!cleanBase64 || cleanBase64.length > MAX_BASE64_LENGTH) {
+      res.status(413).json({ error: "Фото слишком большое. Попробуйте снять ещё раз." });
+      return;
+    }
 
-    const systemInstruction = `Ты — умный помощник для владельца магазина. Тебе присылают фотографию товара (например, с оптовой базы или при приходе).
-Твоя задача:
-1. Понятно описать товар на русском языке: короткое название (detectedName) и точное визуальное описание (detectedDescription — тип, цвет, форма, материал, разъём/размер, особенности упаковки, чтобы потом легко отличить похожие товары).
-2. Сравнить фото со списком товаров, которые уже есть в магазине, и вернуть от 0 до 3 самых похожих совпадений (matches).
-   - Указывай ТОЛЬКО действительно похожие товары из списка ниже (не выдумывай id!).
-   - confidence: "high" (почти точно этот же товар), "medium" (очень похож, но стоит проверить цвет/модель/объём), "low" (отдалённо похожая категория).
-   - reason: очень короткое объяснение на русском (1 короткая фраза, например: "Такой же белый плетёный кабель USB-C").
-
-Товары в магазине:
-${catalogText}`;
+    const systemInstruction = `Ты — помощник для владельца магазина. По фото товара нужно дать МАКСИМАЛЬНО КОРОТКОЕ понятное продавцу название на русском языке (2–5 слов, без лишних слов и без фраз вроде "на фото изображено" или "сгенерированное изображение").
+1. detectedName: короткое название, чтобы продавец сразу узнал товар (например: "Чехол iPhone чёрный", "Кабель USB-C белый", "Шампунь 400 мл").
+2. detectedDescription: оставь пустым или добавь максимум 1 короткую деталь (цвет, размер, объём), если она важна для отличия.`;
 
     const namePromptHint = existingName
-      ? ` Владелец уже указал название: «${existingName}». Опиши товар подробно по фото с учётом этого названия.`
+      ? ` Владелец уже написал: «${existingName}». Оставь коротко и понятно для продавца (2–5 слов).`
       : "";
 
     const interaction = await ai.interactions.create({
-      model: "gemini-helium",
+      model: GEMINI_MODEL,
       input: [
         {
           type: "image",
@@ -130,7 +169,7 @@ ${catalogText}`;
         },
         {
           type: "text",
-          text: `Определи товар на фото, опиши его и найди 1–3 самых похожих товара в моей базе.${namePromptHint}`,
+          text: `Коротко назови товар на фото для продавца.${namePromptHint}`,
         },
       ],
       system_instruction: systemInstruction,
@@ -144,20 +183,8 @@ ${catalogText}`;
           properties: {
             detectedName: { type: "string" },
             detectedDescription: { type: "string" },
-            matches: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  productId: { type: "string" },
-                  confidence: { type: "string", enum: ["high", "medium", "low"] },
-                  reason: { type: "string" },
-                },
-                required: ["productId", "confidence", "reason"],
-              },
-            },
           },
-          required: ["detectedName", "detectedDescription", "matches"],
+          required: ["detectedName", "detectedDescription"],
         },
       },
     });
@@ -168,18 +195,6 @@ ${catalogText}`;
       return;
     }
 
-    const validIds = new Set(catalog.map((c) => c.id));
-    const rawMatches = Array.isArray(parsed.matches) ? parsed.matches : [];
-    const safeMatches = rawMatches
-      .filter(
-        (m): m is { productId: string; confidence: string; reason: string } =>
-          Boolean(m) &&
-          typeof m === "object" &&
-          typeof (m as { productId?: unknown }).productId === "string" &&
-          validIds.has((m as { productId: string }).productId)
-      )
-      .slice(0, 3);
-
     res.json({
       detectedName:
         typeof parsed.detectedName === "string" && parsed.detectedName.trim()
@@ -187,7 +202,7 @@ ${catalogText}`;
           : "Новый товар",
       detectedDescription:
         typeof parsed.detectedDescription === "string" ? parsed.detectedDescription.trim() : "",
-      matches: safeMatches,
+      matches: [],
     });
   } catch (err) {
     console.error("identify-product error:", err);
