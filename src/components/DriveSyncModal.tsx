@@ -19,7 +19,9 @@ import type { User } from "firebase/auth";
 import type { Product, ShoppingNote, StockMovement } from "../types";
 import {
   clearCachedAccessToken,
+  getSavedDriveEmail,
   initGoogleAuth,
+  refreshDriveTokenSilently,
   signInWithGoogleDrive,
   signOutGoogle,
 } from "../utils/googleAuth";
@@ -57,7 +59,11 @@ interface DriveSyncModalProps {
     movements: StockMovement[],
     shoppingNotes?: ShoppingNote[]
   ) => Promise<void>;
-  onConnectionChange?: (connected: boolean, email: string | null) => void;
+  onConnectionChange?: (
+    connected: boolean,
+    email: string | null,
+    needsReconnect?: boolean
+  ) => void;
   onSyncComplete?: () => void;
   onBackupMetaChange?: (fileId: string | null, modifiedTime: string | null) => void;
 }
@@ -178,8 +184,10 @@ export function DriveSyncModal({
   }, [onBackupMetaChange]);
 
   const [user, setUser] = useState<User | null>(null);
+  const [savedEmail, setSavedEmail] = useState<string | null>(() => getSavedDriveEmail());
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [checkingSilent, setCheckingSilent] = useState(false);
 
   const [deviceNameInput, setDeviceNameInput] = useState(() => getDeviceName());
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -214,48 +222,76 @@ export function DriveSyncModal({
 
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
-      (signedUser, token) => {
+      (signedUser, token, email) => {
+        const resolvedEmail = signedUser?.email || email || getSavedDriveEmail();
         setUser(signedUser);
+        setSavedEmail(resolvedEmail);
         setAccessToken(token);
+        setCheckingSilent(false);
         setNeedsReauth(false);
-        onConnectionChangeRef.current?.(true, signedUser.email || null);
+        onConnectionChangeRef.current?.(true, resolvedEmail, false);
       },
       () => {
         setUser(null);
+        setSavedEmail(null);
         setAccessToken(null);
+        setCheckingSilent(false);
         setBackupMeta(null);
         setHasChecked(false);
-        onConnectionChangeRef.current?.(false, null);
+        setNeedsReauth(false);
+        onConnectionChangeRef.current?.(false, null, false);
+      },
+      (rememberedUser, email, isChecking) => {
+        const resolvedEmail = rememberedUser?.email || email || getSavedDriveEmail();
+        setUser(rememberedUser);
+        setSavedEmail(resolvedEmail);
+        setAccessToken(null);
+        setCheckingSilent(isChecking);
+        setNeedsReauth(!isChecking);
+        onConnectionChangeRef.current?.(false, resolvedEmail, !isChecking);
       }
     );
     return unsubscribe;
   }, []);
 
-  const checkBackup = useCallback(async (token: string) => {
-    setChecking(true);
-    setError(null);
-    try {
-      const meta = await findDriveBackup(token);
-      setBackupMeta(meta);
-      onBackupMetaChangeRef.current?.(meta?.fileId ?? null, meta?.modifiedTime ?? null);
-      setHasChecked(true);
-      setNeedsReauth(false);
-    } catch (err) {
-      if (err instanceof DriveAuthError) {
-        clearCachedAccessToken();
-        setAccessToken(null);
-        setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false, null);
-        setError(err.message);
-      } else {
-        setError(
-          err instanceof Error ? err.message : "Не удалось проверить Google Drive."
-        );
+  const checkBackup = useCallback(
+    async (token: string, allowSilentRetry = true) => {
+      setChecking(true);
+      setError(null);
+      try {
+        const meta = await findDriveBackup(token);
+        setBackupMeta(meta);
+        onBackupMetaChangeRef.current?.(meta?.fileId ?? null, meta?.modifiedTime ?? null);
+        setHasChecked(true);
+        setNeedsReauth(false);
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          clearCachedAccessToken();
+          if (allowSilentRetry) {
+            const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
+            if (renewed) {
+              setAccessToken(renewed);
+              setNeedsReauth(false);
+              onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
+              await checkBackup(renewed, false);
+              return;
+            }
+          }
+          setAccessToken(null);
+          setNeedsReauth(true);
+          onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
+          setError(err.message);
+        } else {
+          setError(
+            err instanceof Error ? err.message : "Не удалось проверить Google Drive."
+          );
+        }
+      } finally {
+        setChecking(false);
       }
-    } finally {
-      setChecking(false);
-    }
-  }, []);
+    },
+    [savedEmail, user?.email]
+  );
 
   useEffect(() => {
     if (!isOpen) {
@@ -291,7 +327,7 @@ export function DriveSyncModal({
   }
 
   async function handleInviteShare() {
-    const email = user?.email || "";
+    const email = user?.email || savedEmail || "";
     const appUrl = typeof window !== "undefined" ? window.location.origin : "";
     const text = email
       ? `Подключись к нашей лавке «Дневник лавки»:\n1. Открой: ${appUrl}\n2. В меню нажми «Подключить устройство»\n3. Войди через общий Gmail: ${email}`
@@ -316,18 +352,20 @@ export function DriveSyncModal({
     }
   }
 
-  async function handleSignIn() {
+  async function handleSignIn(hintEmail?: string | null) {
     let redirecting = false;
     setIsSigningIn(true);
     setError(null);
     setSuccessMsg(null);
     try {
-      const res = await signInWithGoogleDrive();
+      const res = await signInWithGoogleDrive(hintEmail);
       if (res.status === "signed_in") {
         setUser(res.user);
+        setSavedEmail(res.user.email || hintEmail || null);
         setAccessToken(res.accessToken);
+        setCheckingSilent(false);
         setNeedsReauth(false);
-        onConnectionChangeRef.current?.(true, res.user.email || null);
+        onConnectionChangeRef.current?.(true, res.user.email || null, false);
       } else if (res.status === "redirecting") {
         redirecting = true;
       }
@@ -350,27 +388,30 @@ export function DriveSyncModal({
     setError(null);
     setSuccessMsg(null);
     setNeedsReauth(false);
+    setCheckingSilent(false);
     try {
       await signOutGoogle();
     } finally {
       setUser(null);
+      setSavedEmail(null);
       setAccessToken(null);
       setBackupMeta(null);
       onBackupMetaChangeRef.current?.(null, null);
       setHasChecked(false);
-      onConnectionChangeRef.current?.(false, null);
+      onConnectionChangeRef.current?.(false, null, false);
     }
   }
 
-  async function handleConfirmUpload() {
-    if (!accessToken) return;
+  async function handleConfirmUpload(allowSilentRetry = true, overrideToken?: string) {
+    const token = overrideToken ?? accessToken;
+    if (!token) return;
     setBusyAction("upload");
     setError(null);
     setSuccessMsg(null);
     setConfirmAction(null);
     try {
       const saved = await uploadDriveBackup(
-        accessToken,
+        token,
         {
           version: 1,
           updatedAt: new Date().toISOString(),
@@ -388,9 +429,18 @@ export function DriveSyncModal({
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
+        if (allowSilentRetry) {
+          const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
+          if (renewed) {
+            setAccessToken(renewed);
+            onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
+            await handleConfirmUpload(false, renewed);
+            return;
+          }
+        }
         setAccessToken(null);
         setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false, null);
+        onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
         setError(err.message);
       } else {
         setError(
@@ -404,14 +454,15 @@ export function DriveSyncModal({
     }
   }
 
-  async function handleConfirmDownload() {
-    if (!accessToken || !backupMeta) return;
+  async function handleConfirmDownload(allowSilentRetry = true, overrideToken?: string) {
+    const token = overrideToken ?? accessToken;
+    if (!token || !backupMeta) return;
     setBusyAction("download");
     setError(null);
     setSuccessMsg(null);
     setConfirmAction(null);
     try {
-      const data = await downloadDriveBackup(accessToken, backupMeta.fileId);
+      const data = await downloadDriveBackup(token, backupMeta.fileId);
       await onRestoreData(data.products, data.movements, data.shoppingNotes || []);
       onBackupMetaChangeRef.current?.(backupMeta.fileId, backupMeta.modifiedTime);
       onSyncCompleteRef.current?.();
@@ -419,9 +470,18 @@ export function DriveSyncModal({
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
+        if (allowSilentRetry) {
+          const renewed = await refreshDriveTokenSilently(user?.email || savedEmail);
+          if (renewed) {
+            setAccessToken(renewed);
+            onConnectionChangeRef.current?.(true, user?.email || savedEmail, false);
+            await handleConfirmDownload(false, renewed);
+            return;
+          }
+        }
         setAccessToken(null);
         setNeedsReauth(true);
-        onConnectionChangeRef.current?.(false, null);
+        onConnectionChangeRef.current?.(false, user?.email || savedEmail, true);
         setError(err.message);
       } else {
         setError(
@@ -510,8 +570,10 @@ export function DriveSyncModal({
     }
   }
 
-  const isBusy = checking || busyAction !== null || isSigningIn || isSyncingNow;
-  const isAuthenticated = Boolean(user && accessToken);
+  const accountEmail = user?.email || savedEmail || null;
+  const isBusy = checking || busyAction !== null || isSigningIn || isSyncingNow || checkingSilent;
+  const isAuthenticated = Boolean(accessToken && (user || savedEmail));
+  const hasRememberedAccount = Boolean(user || savedEmail);
   const showReauthPrompt = needsReauth || authExpired;
   const otherDevices = connectedDevices.filter((d) => !d.isCurrentDevice);
   const shopNotFoundOnDrive =
@@ -567,7 +629,7 @@ export function DriveSyncModal({
         </div>
 
         <div className="p-5 space-y-4">
-          {!isAuthenticated ? (
+          {!isAuthenticated && !hasRememberedAccount ? (
             <div className="space-y-4">
               <div className="space-y-2.5 text-sm text-[#4B5563] dark:text-[#C4CAD4] leading-relaxed">
                 <p>
@@ -586,12 +648,6 @@ export function DriveSyncModal({
                   </span>
                 </div>
               </div>
-
-              {showReauthPrompt && !error && (
-                <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D]">
-                  Срок входа в Google истёк — войдите снова, чтобы устройства продолжили обмениваться данными.
-                </div>
-              )}
 
               {error && (
                 <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
@@ -616,9 +672,63 @@ export function DriveSyncModal({
                 ) : (
                   <GoogleLogoMark />
                 )}
-                <span>
-                  {showReauthPrompt ? "Войти снова через Google" : "Войти через Google"}
-                </span>
+                <span>Войти через Google</span>
+              </button>
+            </div>
+          ) : !isAuthenticated && hasRememberedAccount ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#8B93A1]">
+                    Запомненный Gmail лавки
+                  </p>
+                  <p className="text-sm font-bold text-[#111827] dark:text-[#F3F4F6] truncate">
+                    {accountEmail || user?.displayName || "Google аккаунт"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleSignOut()}
+                  className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] dark:text-[#C4CAD4] hover:text-[#111827] dark:hover:text-[#F3F4F6] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Выйти
+                </button>
+              </div>
+
+              {checkingSilent ? (
+                <div className="rounded-xl bg-[#F0FDFA] dark:bg-[#0D2926] border border-[#99F6E4] dark:border-[#115E59] px-3.5 py-3 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF] flex items-center gap-2.5">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Автоматически восстанавливаем доступ к Google Drive…</span>
+                </div>
+              ) : (
+                showReauthPrompt &&
+                !error && (
+                  <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">
+                    Аккаунт сохранён, но браузер попросил подтвердить доступ к Google Drive одним нажатием.
+                  </div>
+                )
+              )}
+
+              {error && (
+                <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#311416] border border-[#FECACA] dark:border-[#7F1D1D] px-3.5 py-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleSignIn(accountEmail)}
+                className="w-full h-11 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-2.5 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isSigningIn ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>Продолжить синхронизацию</span>
               </button>
             </div>
           ) : (
@@ -630,7 +740,7 @@ export function DriveSyncModal({
                     Общий Gmail лавки
                   </p>
                   <p className="text-sm font-bold text-[#111827] dark:text-[#F3F4F6] truncate">
-                    {user?.email || user?.displayName || "Google аккаунт"}
+                    {accountEmail || user?.displayName || "Google аккаунт"}
                   </p>
                 </div>
                 <button

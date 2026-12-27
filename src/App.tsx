@@ -55,7 +55,12 @@ import {
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { DriveSyncModal, CloudSyncedIcon } from "./components/DriveSyncModal";
-import { clearCachedAccessToken, getCachedAccessToken } from "./utils/googleAuth";
+import {
+  clearCachedAccessToken,
+  getSavedDriveEmail,
+  getValidAccessToken,
+  refreshDriveTokenSilently,
+} from "./utils/googleAuth";
 import { compressImageFile } from "./utils/image";
 import { identifyPhotoWithCatalog } from "./utils/identifyPhoto";
 import {
@@ -134,12 +139,17 @@ export default function App() {
   } | null>(null);
   const [driveModalOpen, setDriveModalOpen] = useState(false);
   const [driveConnected, setDriveConnected] = useState(false);
+  const [driveEmail, setDriveEmail] = useState<string | null>(() => getSavedDriveEmail());
   const [driveSynced, setDriveSynced] = useState(false);
   const [driveSyncing, setDriveSyncing] = useState(false);
   const [driveAuthExpired, setDriveAuthExpired] = useState(false);
   const [connectedDevices, setConnectedDevices] = useState<ConnectedDeviceInfo[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
+  const driveEmailRef = useRef<string | null>(driveEmail);
+  useEffect(() => {
+    driveEmailRef.current = driveEmail;
+  }, [driveEmail]);
   const deviceIdRef = useRef<string>(getDeviceId());
   const deviceNameRef = useRef<string>(getDeviceName());
   const ownSyncFileIdRef = useRef<string | null>(null);
@@ -258,9 +268,8 @@ export default function App() {
     []
   );
 
-  const runAutoSync = useCallback(async () => {
-    const token = getCachedAccessToken();
-    if (!token || !driveConnected) return;
+  const runAutoSync = useCallback(async (overrideToken?: string, retriedAuth = false) => {
+    if (!driveConnected && !overrideToken) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     if (autoSyncRunningRef.current) {
       pendingAutoSyncRef.current = true;
@@ -273,7 +282,18 @@ export default function App() {
     setDriveSyncing(true);
     let hadError = false;
     let stopRetries = false;
+    let retryWithToken: string | null = null;
     try {
+      const token = overrideToken || (await getValidAccessToken(driveEmailRef.current));
+      if (!token) {
+        stopRetries = true;
+        setDriveConnected(false);
+        setDriveSynced(false);
+        if (driveEmailRef.current) {
+          setDriveAuthExpired(true);
+        }
+        return;
+      }
       const ownId = deviceIdRef.current;
       const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
       const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
@@ -524,6 +544,14 @@ export default function App() {
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
+        if (!retriedAuth) {
+          const renewed = await refreshDriveTokenSilently(driveEmailRef.current);
+          if (renewed) {
+            retryWithToken = renewed;
+            stopRetries = true;
+            return;
+          }
+        }
         ownSyncFileIdRef.current = null;
         syncFailureCountRef.current = 0;
         pendingAutoSyncRef.current = false;
@@ -531,9 +559,6 @@ export default function App() {
         setDriveConnected(false);
         setDriveSynced(false);
         setDriveAuthExpired(true);
-        showToastRef.current({
-          message: "Доступ к Google истёк — войдите снова в «Подключить устройство».",
-        });
       } else {
         hadError = true;
         syncFailureCountRef.current += 1;
@@ -542,7 +567,9 @@ export default function App() {
     } finally {
       autoSyncRunningRef.current = false;
       setDriveSyncing(false);
-      if (
+      if (retryWithToken) {
+        void runAutoSync(retryWithToken, true);
+      } else if (
         !stopRetries &&
         pendingAutoSyncRef.current &&
         driveConnected &&
@@ -583,25 +610,30 @@ export default function App() {
     };
   }, [driveConnected, dataVersion, runAutoSync]);
 
-  // Poll peer device deltas every 20s while the app is open & visible.
+  // Poll peer device deltas every 20s while the app is open & visible, and retry silent reconnect when remembered.
   useEffect(() => {
-    if (!driveConnected) return;
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void runAutoSync();
-      }
-    }, 20_000);
+    if (!driveConnected && !driveAuthExpired) return;
+    const interval = driveConnected
+      ? window.setInterval(() => {
+          if (document.visibilityState === "visible") {
+            void runAutoSync();
+          }
+        }, 20_000)
+      : null;
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState !== "visible") return;
+      if (driveConnected) {
         void runAutoSync();
+      } else if (driveAuthExpired && driveEmailRef.current) {
+        void refreshDriveTokenSilently(driveEmailRef.current);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [driveConnected, runAutoSync]);
+  }, [driveAuthExpired, driveConnected, runAutoSync]);
 
   // Clean up retry timer on unmount or disconnect.
   useEffect(() => {
@@ -611,15 +643,19 @@ export default function App() {
     return () => clearAutoSyncRetry();
   }, [clearAutoSyncRetry, driveConnected]);
 
-  // Retry queued auto-sync when connection returns.
+  // Retry queued auto-sync or silent reconnect when internet returns.
   useEffect(() => {
-    if (!driveConnected) return;
+    if (!driveConnected && !driveAuthExpired) return;
     const onOnline = () => {
-      void runAutoSync();
+      if (driveConnected) {
+        void runAutoSync();
+      } else if (driveAuthExpired && driveEmailRef.current) {
+        void refreshDriveTokenSilently(driveEmailRef.current);
+      }
     };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
-  }, [driveConnected, runAutoSync]);
+  }, [driveAuthExpired, driveConnected, runAutoSync]);
 
   // Surface IndexedDB write failures as a visible toast.
   useEffect(() => {
@@ -2132,16 +2168,25 @@ export default function App() {
           markDataDirty();
         }}
         onRestoreData={handleRestoreFromDrive}
-        onConnectionChange={(connected) => {
+        onConnectionChange={(connected, email, needsReconnect) => {
           setDriveConnected(connected);
+          if (email !== undefined) {
+            setDriveEmail(email);
+          }
           if (connected) {
             setDriveAuthExpired(false);
-          } else {
+          } else if (needsReconnect) {
+            setDriveAuthExpired(true);
+            setDriveSynced(false);
+          } else if (!email) {
+            setDriveAuthExpired(false);
             setDriveSynced(false);
             setConnectedDevices([]);
             setLastSyncedAt(null);
             ownSyncFileIdRef.current = null;
             syncFailureCountRef.current = 0;
+          } else {
+            setDriveSynced(false);
           }
         }}
         onSyncComplete={() => {
