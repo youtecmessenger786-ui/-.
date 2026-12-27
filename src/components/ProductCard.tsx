@@ -110,9 +110,9 @@ export function ProductCard({
           e.preventDefault();
         }
       }}
-      className={`group relative aspect-[4/5] w-full rounded-2xl overflow-hidden bg-gradient-to-b from-[#EEF1F2] to-[#E2E6E8] dark:from-[#1E272D] dark:to-[#151C21] shadow-[0_1px_2px_rgba(14,30,36,0.06)] select-none touch-manipulation transition-all scroll-mt-32 ${
+      className={`group relative aspect-[4/5] w-full rounded-[4px] sm:rounded-xl overflow-hidden bg-gradient-to-b from-[#EEF1F2] to-[#E2E6E8] dark:from-[#1E272D] dark:to-[#151C21] select-none touch-manipulation transition-all scroll-mt-32 ${
         isHighlighted
-          ? "ring-[3px] ring-[#0D746C] ring-offset-2 ring-offset-[#F4F7F8] dark:ring-offset-[#0E1317] scale-[1.02]"
+          ? "ring-[3px] ring-[#0D746C] ring-offset-1 ring-offset-[#F4F7F8] dark:ring-offset-[#0E1317] scale-[1.01]"
           : isSelectMode
           ? isSelected
             ? "cursor-pointer ring-[3px] ring-[#0D746C] ring-inset scale-[0.98]"
@@ -183,7 +183,7 @@ export function ProductCard({
 
       {/* Top-right: selection circle in select mode, or "Нет" label when out of stock */}
       {isSelectMode ? (
-        <div className="absolute top-2 right-2 pointer-events-none">
+        <div className="absolute top-1.5 right-1.5 pointer-events-none">
           <span
             className={`h-7 w-7 rounded-full inline-flex items-center justify-center transition-all shadow-md ${
               isSelected
@@ -196,8 +196,8 @@ export function ProductCard({
         </div>
       ) : (
         isOut && (
-          <div className="absolute top-2 right-2 pointer-events-none">
-            <span className="h-7 px-2 rounded-lg bg-white/95 dark:bg-[#171E24]/95 text-[#0E1E24] dark:text-[#EDF2F4] text-[11px] font-bold inline-flex items-center shadow-sm">
+          <div className="absolute top-1.5 right-1.5 pointer-events-none">
+            <span className="h-6 sm:h-7 px-1.5 sm:px-2 rounded-[4px] sm:rounded-lg bg-white/95 dark:bg-[#171E24]/95 text-[#0E1E24] dark:text-[#EDF2F4] text-[10px] sm:text-[11px] font-bold inline-flex items-center shadow-sm">
               Нет
             </span>
           </div>
@@ -205,7 +205,7 @@ export function ProductCard({
       )}
 
       {/* Top-left: crisp tappable stock count */}
-      <div className="absolute top-2 left-2" data-card-action="true">
+      <div className="absolute top-1.5 left-1.5" data-card-action="true">
         <button
           type="button"
           onClick={(e) => {
@@ -221,7 +221,7 @@ export function ProductCard({
             onToggleMinus();
           }}
           disabled={isMinusOpen}
-          className={`h-7 min-w-[28px] px-2 rounded-lg font-mono tabular-nums text-[13px] font-extrabold leading-none shadow-sm transition-colors whitespace-nowrap ${
+          className={`h-6 sm:h-7 min-w-[24px] sm:min-w-[28px] px-1.5 sm:px-2 rounded-[4px] sm:rounded-lg font-mono tabular-nums text-[12px] sm:text-[13px] font-extrabold leading-none shadow-sm transition-colors whitespace-nowrap ${
             isOut
               ? "bg-[#C23B2B] text-white"
               : isLow
@@ -243,7 +243,7 @@ export function ProductCard({
       </div>
 
       {/* Bottom overlay: clean name/price row + white pill stepper with bright blue '+' during sell mode */}
-      <div className="absolute inset-x-0 bottom-0 p-2.5 flex flex-col gap-1.5 pointer-events-none">
+      <div className="absolute inset-x-0 bottom-0 p-1.5 sm:p-2.5 flex flex-col gap-1 pointer-events-none">
         <div className="flex items-end justify-between gap-1.5">
           <div className="text-[12px] font-medium text-white leading-tight truncate min-w-0">
             {product.name}

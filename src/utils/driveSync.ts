@@ -385,3 +385,38 @@ export async function downloadDriveTextFile(
   }
   return await res.text();
 }
+
+export async function findDriveFilesByPrefix(
+  accessToken: string,
+  prefix: string
+): Promise<DriveBackupMeta[]> {
+  const escaped = prefix.replace(/'/g, "\\'");
+  const query = encodeURIComponent(`name contains '${escaped}' and trashed = false`);
+  const fields = encodeURIComponent("files(id,name,modifiedTime,size)");
+  const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&pageSize=100`;
+
+  const res = await driveFetch(url, accessToken);
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    files?: Array<{ id: string; name: string; modifiedTime?: string; size?: string }>;
+  };
+  return (data.files || [])
+    .filter((f) => f.name.startsWith(prefix))
+    .map((f) => ({
+      fileId: f.id,
+      name: f.name,
+      modifiedTime: f.modifiedTime || "",
+      sizeBytes: Number(f.size) || 0,
+    }));
+}
+
+export async function deleteDriveFile(
+  accessToken: string,
+  fileId: string
+): Promise<void> {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`;
+  const res = await driveFetch(url, accessToken, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) {
+    throw await parseDriveError(res, "Не удалось удалить файл из Google Drive");
+  }
+}

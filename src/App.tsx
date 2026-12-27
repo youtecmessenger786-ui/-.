@@ -60,17 +60,21 @@ import { compressImageFile } from "./utils/image";
 import { identifyPhotoWithCatalog } from "./utils/identifyPhoto";
 import {
   DriveAuthError,
+  deleteDriveFile,
   downloadDriveBackup,
   downloadDriveJsonFile,
   downloadDriveTextFile,
   findDeviceSyncFiles,
   findDriveBackup,
   findDriveFileByName,
+  findDriveFilesByPrefix,
+  uploadDriveBackup,
   uploadDriveJsonFile,
   uploadDriveTextFile,
 } from "./utils/driveSync";
 import {
   type ConnectedDeviceInfo,
+  DEVICE_PHOTO_PREFIX,
   DEVICE_SYNC_PREFIX,
   type DeviceSyncPayload,
   buildDeviceSyncPayload,
@@ -140,6 +144,8 @@ export default function App() {
   const deviceNameRef = useRef<string>(getDeviceName());
   const ownSyncFileIdRef = useRef<string | null>(null);
   const uploadedPhotoHashesRef = useRef<Set<string>>(new Set());
+  const purgedPhotoProductIdsRef = useRef<Set<string>>(new Set());
+  const pendingSnapshotCleanupRef = useRef(false);
   const tombstonesRef = useRef(loadTombstones());
   const autoSyncTimerRef = useRef<number | null>(null);
   const autoSyncRetryTimerRef = useRef<number | null>(null);
@@ -242,6 +248,12 @@ export default function App() {
         if (id) next[kind][id] = ts;
       }
       tombstonesRef.current = saveTombstones(next);
+      pendingSnapshotCleanupRef.current = true;
+      if (kind === "products") {
+        for (const id of ids) {
+          purgedPhotoProductIdsRef.current.delete(id);
+        }
+      }
     },
     []
   );
@@ -382,6 +394,7 @@ export default function App() {
       }
 
       if (shouldPersist) {
+        const prevDeletedProductCount = Object.keys(tombstonesRef.current.products).length;
         const savedLocal = await replaceAllData(
           workingProducts,
           workingMovements,
@@ -391,15 +404,43 @@ export default function App() {
         movementsRef.current = savedLocal.movements;
         shoppingNotesRef.current = savedLocal.shoppingNotes;
         tombstonesRef.current = saveTombstones(workingTombstones);
+        if (Object.keys(workingTombstones.products).length > prevDeletedProductCount) {
+          pendingSnapshotCleanupRef.current = true;
+        }
         setProducts(savedLocal.products);
         setMovements(savedLocal.movements);
         setShoppingNotes(savedLocal.shoppingNotes);
       }
 
-      // Don't overwrite/pollute Drive with untouched demo seed items from a brand-new phone.
+      // Physically delete orphaned photos of deleted products AND replaced product photos from Drive.
       const nowIso = new Date().toISOString();
       if (!isSeedOnly) {
-        // Upload any new/changed local product photos ONCE (never on regular sales!).
+        const activeProductIds = new Set(productsRef.current.map((p) => p.id));
+        const deletedProductIdsToPurge = Object.keys(tombstonesRef.current.products).filter(
+          (id) => !activeProductIds.has(id) && !purgedPhotoProductIdsRef.current.has(id)
+        );
+        if (deletedProductIdsToPurge.length > 0) {
+          const allPhotoFiles = await findDriveFilesByPrefix(token, DEVICE_PHOTO_PREFIX);
+          const deleteTasks: Promise<void>[] = [];
+          for (const deletedId of deletedProductIdsToPurge) {
+            const safePrefix = `${DEVICE_PHOTO_PREFIX}${deletedId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
+            for (const f of allPhotoFiles) {
+              if (f.name.startsWith(safePrefix)) {
+                deleteTasks.push(
+                  deleteDriveFile(token, f.fileId).catch(() => {
+                    // Best-effort cleanup; will retry if still present on next delete.
+                  })
+                );
+              }
+            }
+            purgedPhotoProductIdsRef.current.add(deletedId);
+          }
+          if (deleteTasks.length > 0) {
+            await Promise.all(deleteTasks);
+          }
+        }
+
+        // Upload any new/changed local product photos ONCE and remove superseded photo files for that product.
         for (const p of productsRef.current) {
           if (!p.imageDataUrl || isStaticImageRef(p.imageDataUrl)) continue;
           const hash = computePhotoHash(p.imageDataUrl);
@@ -407,15 +448,38 @@ export default function App() {
           const key = `${p.id}:${hash}`;
           if (uploadedPhotoHashesRef.current.has(key)) continue;
           try {
-            await uploadDriveTextFile(
-              token,
-              getPhotoFileName(p.id, hash),
-              p.imageDataUrl
-            );
+            const currentFileName = getPhotoFileName(p.id, hash);
+            const safePrefix = `${DEVICE_PHOTO_PREFIX}${p.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
+            const existingPhotos = await findDriveFilesByPrefix(token, safePrefix);
+            for (const oldFile of existingPhotos) {
+              if (oldFile.name !== currentFileName) {
+                await deleteDriveFile(token, oldFile.fileId).catch(() => {});
+              }
+            }
+            await uploadDriveTextFile(token, currentFileName, p.imageDataUrl);
             uploadedPhotoHashesRef.current.add(key);
           } catch {
             // Will retry on next sync without blocking delta upload.
           }
+        }
+
+        // If any deletion occurred, rewrite legacy tovary_backup_v1.json (only if it exists) so deleted items vanish from Drive completely.
+        if (pendingSnapshotCleanupRef.current) {
+          const existingSnapshot = await findDriveBackup(token);
+          if (existingSnapshot) {
+            await uploadDriveBackup(
+              token,
+              {
+                version: 1,
+                updatedAt: new Date().toISOString(),
+                products: productsRef.current,
+                movements: movementsRef.current,
+                shoppingNotes: shoppingNotesRef.current,
+              },
+              existingSnapshot.fileId
+            );
+          }
+          pendingSnapshotCleanupRef.current = false;
         }
 
         const ownPayload = buildDeviceSyncPayload({
@@ -1765,7 +1829,7 @@ export default function App() {
         {view === "sale" && (
           <>
             {/* Airy white search pill with mint По фото button */}
-            <div className="px-4 sm:px-6 pt-2 pb-4">
+            <div className="px-2 sm:px-4 pt-1.5 pb-2 sm:pb-3">
               <div className="relative w-full">
                 <Search className="w-[18px] h-[18px] text-[#7D8B91] dark:text-[#84959C] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1815,16 +1879,16 @@ export default function App() {
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3 px-4 sm:px-6">
+              <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1 sm:gap-2 px-1 sm:px-4">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="aspect-[4/5] rounded-2xl bg-[#E4EAEB] dark:bg-[#1B2329] animate-pulse"
+                    className="aspect-[4/5] rounded-[4px] sm:rounded-xl bg-[#E4EAEB] dark:bg-[#1B2329] animate-pulse"
                   />
                 ))}
               </div>
             ) : filteredProducts.length === 0 ? (
-              <div className="px-4 sm:px-6">
+              <div className="px-2 sm:px-4">
                 <div className="bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl p-10 text-center">
                   <p className="text-base font-bold text-[#0E1E24] dark:text-[#EDF2F4]">
                     {products.length === 0 ? "Товаров пока нет" : "Ничего не найдено"}
@@ -1837,7 +1901,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3 px-4 sm:px-6">
+              <section className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1 sm:gap-2 px-1 sm:px-4">
                 {filteredProducts.map((product) => (
                   <ProductCard
                     key={product.id}
