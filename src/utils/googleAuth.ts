@@ -14,14 +14,23 @@ export const DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"];
 
 const DRIVE_ENABLED_KEY = "dnevnik_drive_enabled_v1";
 const DRIVE_EMAIL_KEY = "dnevnik_drive_email_v1";
+const DRIVE_TOKEN_KEY = "dnevnik_drive_token_v1";
 const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000;
+
+interface StoredDriveToken {
+  token: string;
+  expiresAt: number;
+  email: string;
+}
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 const auth = getAuth(app);
 
 let isSigningIn = false;
-// Keep OAuth access token strictly in memory (never localStorage/sessionStorage).
+// Short-lived (55 min) drive.file token cached in memory + localStorage so
+// page reloads / app switches stay connected without asking to sign in again.
 let cachedAccessToken: string | null = null;
+let cachedTokenEmail: string | null = null;
 let tokenExpiresAt = 0;
 
 interface SignInProviderOptions {
@@ -51,9 +60,67 @@ export function isInAppBrowser(): boolean {
   return /Telegram|WhatsApp|FBAN|FBAV|Instagram|Line\/|MicroMessenger|\bwv\b/i.test(ua);
 }
 
-function setMemoryToken(token: string) {
+function clearStoredToken() {
+  try {
+    localStorage.removeItem(DRIVE_TOKEN_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function loadStoredToken(expectedEmail?: string | null): StoredDriveToken | null {
+  try {
+    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveToken>;
+    if (
+      !parsed ||
+      typeof parsed.token !== "string" ||
+      !parsed.token ||
+      typeof parsed.expiresAt !== "number" ||
+      typeof parsed.email !== "string" ||
+      !parsed.email.trim()
+    ) {
+      clearStoredToken();
+      return null;
+    }
+    if (Date.now() >= parsed.expiresAt) {
+      clearStoredToken();
+      return null;
+    }
+    const cleanExpected = expectedEmail?.trim().toLowerCase();
+    if (cleanExpected && parsed.email.trim().toLowerCase() !== cleanExpected) {
+      clearStoredToken();
+      return null;
+    }
+    return {
+      token: parsed.token,
+      expiresAt: parsed.expiresAt,
+      email: parsed.email.trim(),
+    };
+  } catch {
+    clearStoredToken();
+    return null;
+  }
+}
+
+function saveStoredToken(token: string, expiresAt: number, email: string | null | undefined) {
+  const cleanEmail = email?.trim();
+  if (!cleanEmail) return;
+  try {
+    const payload: StoredDriveToken = { token, expiresAt, email: cleanEmail };
+    localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota/privacy mode failures.
+  }
+}
+
+function setMemoryToken(token: string, email?: string | null) {
+  const expiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
   cachedAccessToken = token;
-  tokenExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
+  cachedTokenEmail = email?.trim() || null;
+  tokenExpiresAt = expiresAt;
+  saveStoredToken(token, expiresAt, email);
 }
 
 function persistDriveSessionIntent(email: string | null | undefined) {
@@ -71,6 +138,7 @@ function clearDriveSessionIntent() {
   try {
     localStorage.removeItem(DRIVE_ENABLED_KEY);
     localStorage.removeItem(DRIVE_EMAIL_KEY);
+    localStorage.removeItem(DRIVE_TOKEN_KEY);
   } catch {
     // Ignore storage errors.
   }
@@ -93,9 +161,26 @@ export function getSavedDriveEmail(): string | null {
   }
 }
 
+// Hydrate token on module load so reloads within its ~55 min lifetime reconnect immediately.
+if (isDriveSessionEnabled()) {
+  const hydrated = loadStoredToken(getSavedDriveEmail());
+  if (hydrated) {
+    cachedAccessToken = hydrated.token;
+    cachedTokenEmail = hydrated.email;
+    tokenExpiresAt = hydrated.expiresAt;
+  }
+}
+
 export function isAccessTokenExpired(): boolean {
   if (!cachedAccessToken) return true;
-  return Date.now() >= tokenExpiresAt;
+  if (Date.now() >= tokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenEmail = null;
+    tokenExpiresAt = 0;
+    clearStoredToken();
+    return true;
+  }
+  return false;
 }
 
 function getFirebaseErrorCode(err: unknown): string {
@@ -147,8 +232,8 @@ export function initGoogleAuth(
       if (!active || !result) return;
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
-        setMemoryToken(credential.accessToken);
         persistDriveSessionIntent(result.user.email);
+        setMemoryToken(credential.accessToken, result.user.email);
         onAuthSuccess(result.user, credential.accessToken, result.user.email);
       }
     })
@@ -175,8 +260,16 @@ export function initGoogleAuth(
     const savedEmail = getSavedDriveEmail();
 
     if (user && cachedAccessToken && !isAccessTokenExpired()) {
-      onAuthSuccess(user, cachedAccessToken, user.email || savedEmail);
-      return;
+      const targetEmail = (user.email || savedEmail || "").trim().toLowerCase();
+      const tokenEmail = (cachedTokenEmail || "").trim().toLowerCase();
+      if (!targetEmail || !tokenEmail || targetEmail === tokenEmail) {
+        onAuthSuccess(user, cachedAccessToken, user.email || savedEmail);
+        return;
+      }
+      cachedAccessToken = null;
+      cachedTokenEmail = null;
+      tokenExpiresAt = 0;
+      clearStoredToken();
     }
 
     if (user && isDriveSessionEnabled()) {
@@ -197,7 +290,9 @@ export function initGoogleAuth(
     }
 
     cachedAccessToken = null;
+    cachedTokenEmail = null;
     tokenExpiresAt = 0;
+    clearStoredToken();
     onAuthCleared();
   });
 
@@ -240,8 +335,8 @@ export async function signInWithGoogleDrive(
     if (!credential?.accessToken) {
       throw new Error("Не удалось получить доступ к Google Drive.");
     }
-    setMemoryToken(credential.accessToken);
     persistDriveSessionIntent(result.user.email);
+    setMemoryToken(credential.accessToken, result.user.email);
     return { status: "signed_in", user: result.user, accessToken: credential.accessToken };
   } catch (err) {
     const code = getFirebaseErrorCode(err);
@@ -271,11 +366,14 @@ export function getCachedAccessToken(): string | null {
 
 export function clearCachedAccessToken(): void {
   cachedAccessToken = null;
+  cachedTokenEmail = null;
   tokenExpiresAt = 0;
+  clearStoredToken();
 }
 
 export async function signOutGoogle(): Promise<void> {
   cachedAccessToken = null;
+  cachedTokenEmail = null;
   tokenExpiresAt = 0;
   clearDriveSessionIntent();
   await auth.signOut();

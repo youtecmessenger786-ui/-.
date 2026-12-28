@@ -142,6 +142,14 @@ export default function App() {
   const [driveSynced, setDriveSynced] = useState(false);
   const [driveSyncing, setDriveSyncing] = useState(false);
   const [driveAuthExpired, setDriveAuthExpired] = useState(false);
+  const [isInviteFlow, setIsInviteFlow] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem("dnevnik_pending_invite_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [inviteNoShopFound, setInviteNoShopFound] = useState(false);
   const [connectedDevices, setConnectedDevices] = useState<ConnectedDeviceInfo[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
@@ -149,9 +157,21 @@ export default function App() {
   useEffect(() => {
     driveEmailRef.current = driveEmail;
   }, [driveEmail]);
+  const pendingInviteSyncRef = useRef<boolean>(isInviteFlow);
   const deviceIdRef = useRef<string>(getDeviceId());
   const deviceNameRef = useRef<string>(getDeviceName());
   const ownSyncFileIdRef = useRef<string | null>(null);
+  const dataVersionRef = useRef(0);
+  const localDirtyRef = useRef<boolean>((() => {
+    try {
+      return localStorage.getItem("dnevnik_local_dirty_v1") === "1";
+    } catch {
+      return false;
+    }
+  })());
+  const peerModifiedTimesRef = useRef<Map<string, string>>(new Map());
+  const peerDeviceInfoRef = useRef<Map<string, ConnectedDeviceInfo>>(new Map());
+  const lastOwnUpdatedAtRef = useRef<string>("");
   const uploadedPhotoHashesRef = useRef<Set<string>>(new Set());
   const purgedPhotoProductIdsRef = useRef<Set<string>>(new Set());
   const pendingSnapshotCleanupRef = useRef(false);
@@ -160,6 +180,7 @@ export default function App() {
   const autoSyncRetryTimerRef = useRef<number | null>(null);
   const autoSyncRunningRef = useRef(false);
   const pendingAutoSyncRef = useRef(false);
+  const pendingSyncModeRef = useRef<"full" | "push" | "poll" | null>(null);
   const syncFailureCountRef = useRef(0);
   const showToastRef = useRef<(next: ToastState) => void>(() => {});
 
@@ -232,6 +253,13 @@ export default function App() {
   }, [selectMode, deleteSelectedConfirmOpen]);
 
   const markDataDirty = useCallback(() => {
+    dataVersionRef.current += 1;
+    localDirtyRef.current = true;
+    try {
+      localStorage.setItem("dnevnik_local_dirty_v1", "1");
+    } catch {
+      // ignore storage errors
+    }
     setDriveSynced(false);
     pendingAutoSyncRef.current = true;
     setDataVersion((v) => v + 1);
@@ -267,320 +295,460 @@ export default function App() {
     []
   );
 
-  const runAutoSync = useCallback(async () => {
-    if (!driveConnected) return;
-    const token = getCachedAccessToken();
-    if (!token) {
-      setDriveConnected(false);
-      setDriveSynced(false);
-      if (driveEmailRef.current) {
-        setDriveAuthExpired(true);
-      }
-      return;
-    }
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
-    if (autoSyncRunningRef.current) {
-      pendingAutoSyncRef.current = true;
-      return;
-    }
-
-    clearAutoSyncRetry();
-    autoSyncRunningRef.current = true;
-    pendingAutoSyncRef.current = false;
-    setDriveSyncing(true);
-    let hadError = false;
-    let stopRetries = false;
-    try {
-      const ownId = deviceIdRef.current;
-      const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
-      const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
-      const ownFileMeta = syncFiles.find((f) => f.name === ownFileName) || null;
-      if (ownFileMeta) {
-        ownSyncFileIdRef.current = ownFileMeta.fileId;
-      }
-
-      // Download delta files written by all OTHER devices signed into the same Gmail.
-      const otherFiles = syncFiles.filter((f) => f.name !== ownFileName);
-      const remotePayloads: DeviceSyncPayload[] = [];
-      const deviceList: ConnectedDeviceInfo[] = [];
-
-      await Promise.all(
-        otherFiles.map(async (file) => {
-          try {
-            const payload = await downloadDriveJsonFile<DeviceSyncPayload>(
-              token,
-              file.fileId
-            );
-            if (payload && payload.deviceId && Array.isArray(payload.products)) {
-              remotePayloads.push(payload);
-              deviceList.push({
-                deviceId: payload.deviceId,
-                deviceName: payload.deviceName || "Устройство",
-                updatedAt: payload.updatedAt || file.modifiedTime,
-                fileId: file.fileId,
-                isCurrentDevice: false,
-              });
-            }
-          } catch {
-            // Skip unreadable peer delta file rather than aborting entire sync.
-          }
-        })
-      );
-
-      let workingProducts = productsRef.current;
-      let workingMovements = movementsRef.current;
-      let workingNotes = shoppingNotesRef.current;
-      let workingTombstones = tombstonesRef.current;
-      let shouldPersist = false;
-      let isSeedOnly = isUntouchedSeedCatalog(
-        workingProducts,
-        workingMovements,
-        workingNotes
-      );
-
-      // Fresh second device: bootstrap from legacy full snapshot if it exists before merging deltas.
-      if (isSeedOnly) {
-        const legacyBackup = await findDriveBackup(token);
-        if (legacyBackup) {
-          const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
-          workingProducts = snapshot.products;
-          workingMovements = snapshot.movements;
-          workingNotes = snapshot.shoppingNotes || [];
-          shouldPersist = true;
-          isSeedOnly = false;
-        } else if (remotePayloads.length > 0) {
-          // Remote deltas exist with no legacy snapshot: clear local demo seeds so real shop loads cleanly.
-          workingProducts = [];
-          workingMovements = [];
-          workingNotes = [];
-          shouldPersist = true;
-          isSeedOnly = false;
+  const runAutoSync = useCallback(
+    async (mode: "full" | "push" | "poll" = "full") => {
+      if (!driveConnected) return;
+      const token = getCachedAccessToken();
+      if (!token) {
+        setDriveConnected(false);
+        setDriveSynced(false);
+        if (driveEmailRef.current) {
+          setDriveAuthExpired(true);
         }
+        return;
+      }
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (autoSyncRunningRef.current) {
+        pendingAutoSyncRef.current = true;
+        // Escalate queued mode so a push/full request is never downgraded to poll.
+        const prev = pendingSyncModeRef.current;
+        if (mode === "full" || prev === "full") {
+          pendingSyncModeRef.current = "full";
+        } else if (mode === "push" || prev === "push") {
+          pendingSyncModeRef.current = "push";
+        } else {
+          pendingSyncModeRef.current = "poll";
+        }
+        return;
       }
 
-      // Merge remote delta payloads into local state without losing simultaneous sales.
-      if (remotePayloads.length > 0) {
-        const merged = mergeSyncState({
-          localProducts: workingProducts,
-          localMovements: workingMovements,
-          localNotes: workingNotes,
-          localTombstones: workingTombstones,
-          remotePayloads,
+      clearAutoSyncRetry();
+      autoSyncRunningRef.current = true;
+      const isQuietPoll = mode === "poll" && !localDirtyRef.current && !pendingInviteSyncRef.current;
+      let spinnerShown = false;
+      if (!isQuietPoll) {
+        setDriveSyncing(true);
+        spinnerShown = true;
+      }
+      pendingAutoSyncRef.current = false;
+      pendingSyncModeRef.current = null;
+      let hadError = false;
+      let stopRetries = false;
+      try {
+        const ownId = deviceIdRef.current;
+        const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
+        const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
+        const ownFileMeta = syncFiles.find((f) => f.name === ownFileName) || null;
+        if (ownFileMeta) {
+          ownSyncFileIdRef.current = ownFileMeta.fileId;
+          if (!lastOwnUpdatedAtRef.current) {
+            lastOwnUpdatedAtRef.current = ownFileMeta.modifiedTime;
+          }
+        }
+
+        const otherFiles = syncFiles.filter((f) => f.name !== ownFileName);
+        const activePeerIds = new Set(otherFiles.map((f) => f.fileId));
+        for (const cachedId of Array.from(peerModifiedTimesRef.current.keys())) {
+          if (!activePeerIds.has(cachedId)) {
+            peerModifiedTimesRef.current.delete(cachedId);
+            peerDeviceInfoRef.current.delete(cachedId);
+          }
+        }
+
+        // Only download peer files whose Drive server modifiedTime actually changed (or on manual full refresh).
+        const isInviteJoin = pendingInviteSyncRef.current;
+        const changedOtherFiles = otherFiles.filter((f) => {
+          if (mode === "full" || isInviteJoin) return true;
+          return peerModifiedTimesRef.current.get(f.fileId) !== f.modifiedTime;
         });
-        workingProducts = merged.products;
-        workingMovements = merged.movements;
-        workingNotes = merged.shoppingNotes;
-        workingTombstones = merged.tombstones;
-        if (merged.changed) {
-          shouldPersist = true;
-        }
 
-        // Download any missing/changed photos lazily once per hash.
-        if (merged.missingPhotos.length > 0) {
-          const fetchedByProductId = new Map<string, string>();
-          await Promise.all(
-            merged.missingPhotos.map(async ({ productId, hash }) => {
-              const fileName = getPhotoFileName(productId, hash);
-              const meta = await findDriveFileByName(token, fileName);
-              if (!meta) return;
-              try {
-                const text = await downloadDriveTextFile(token, meta.fileId);
-                if (text && text.startsWith("data:image/")) {
-                  fetchedByProductId.set(productId, text);
-                  uploadedPhotoHashesRef.current.add(`${productId}:${hash}`);
-                }
-              } catch {
-                // Retry on next poll.
-              }
-            })
-          );
-          if (fetchedByProductId.size > 0) {
-            workingProducts = workingProducts.map((p) => {
-              const img = fetchedByProductId.get(p.id);
-              return img ? { ...p, imageDataUrl: img } : p;
-            });
-            shouldPersist = true;
+        const hasLocalChangesToPush =
+          localDirtyRef.current || pendingSnapshotCleanupRef.current || !ownFileMeta;
+
+        // Quiet fast-path: nothing changed locally and no peer file changed on Google Drive!
+        if (
+          mode === "poll" &&
+          changedOtherFiles.length === 0 &&
+          !hasLocalChangesToPush &&
+          !isInviteJoin
+        ) {
+          const quietList: ConnectedDeviceInfo[] = [
+            {
+              deviceId: ownId,
+              deviceName: deviceNameRef.current,
+              updatedAt: lastOwnUpdatedAtRef.current || ownFileMeta?.modifiedTime || "",
+              fileId: ownSyncFileIdRef.current || "",
+              isCurrentDevice: true,
+            },
+            ...Array.from(peerDeviceInfoRef.current.values()),
+          ];
+          quietList.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          setConnectedDevices(quietList);
+          syncFailureCountRef.current = 0;
+          if (!pendingAutoSyncRef.current) {
+            setDriveSynced(true);
           }
+          return;
         }
 
-        if (merged.newRemoteMovementsCount > 0) {
-          showToastRef.current({
-            message: `Обновлено с другого устройства: +${merged.newRemoteMovementsCount} оп.`,
-          });
+        if (!spinnerShown) {
+          setDriveSyncing(true);
+          spinnerShown = true;
         }
-      }
 
-      if (shouldPersist) {
-        const prevDeletedProductCount = Object.keys(tombstonesRef.current.products).length;
-        const savedLocal = await replaceAllData(
+        const remotePayloads: DeviceSyncPayload[] = [];
+        const downloadedMetaByFileId = new Map<string, string>();
+
+        await Promise.all(
+          changedOtherFiles.map(async (file) => {
+            try {
+              const payload = await downloadDriveJsonFile<DeviceSyncPayload>(
+                token,
+                file.fileId
+              );
+              if (payload && payload.deviceId && Array.isArray(payload.products)) {
+                remotePayloads.push(payload);
+                downloadedMetaByFileId.set(file.fileId, file.modifiedTime);
+                peerDeviceInfoRef.current.set(file.fileId, {
+                  deviceId: payload.deviceId,
+                  deviceName: payload.deviceName || "Устройство",
+                  updatedAt: payload.updatedAt || file.modifiedTime,
+                  fileId: file.fileId,
+                  isCurrentDevice: false,
+                });
+              }
+            } catch {
+              // Skip unreadable peer delta file rather than marking it synced.
+            }
+          })
+        );
+
+        let workingProducts = productsRef.current;
+        let workingMovements = movementsRef.current;
+        let workingNotes = shoppingNotesRef.current;
+        let workingTombstones = tombstonesRef.current;
+        let shouldPersist = false;
+        let didAnyDataChange = false;
+        let isSeedOnly = isUntouchedSeedCatalog(
           workingProducts,
           workingMovements,
           workingNotes
         );
-        productsRef.current = savedLocal.products;
-        movementsRef.current = savedLocal.movements;
-        shoppingNotesRef.current = savedLocal.shoppingNotes;
-        tombstonesRef.current = saveTombstones(workingTombstones);
-        if (Object.keys(workingTombstones.products).length > prevDeletedProductCount) {
-          pendingSnapshotCleanupRef.current = true;
-        }
-        setProducts(savedLocal.products);
-        setMovements(savedLocal.movements);
-        setShoppingNotes(savedLocal.shoppingNotes);
-      }
 
-      // Physically delete orphaned photos of deleted products AND replaced product photos from Drive.
-      const nowIso = new Date().toISOString();
-      if (!isSeedOnly) {
-        const activeProductIds = new Set(productsRef.current.map((p) => p.id));
-        const deletedProductIdsToPurge = Object.keys(tombstonesRef.current.products).filter(
-          (id) => !activeProductIds.has(id) && !purgedPhotoProductIdsRef.current.has(id)
-        );
-        if (deletedProductIdsToPurge.length > 0) {
-          const allPhotoFiles = await findDriveFilesByPrefix(token, DEVICE_PHOTO_PREFIX);
-          const deleteTasks: Promise<void>[] = [];
-          for (const deletedId of deletedProductIdsToPurge) {
-            const safePrefix = `${DEVICE_PHOTO_PREFIX}${deletedId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
-            for (const f of allPhotoFiles) {
-              if (f.name.startsWith(safePrefix)) {
-                deleteTasks.push(
-                  deleteDriveFile(token, f.fileId).catch(() => {
-                    // Best-effort cleanup; will retry if still present on next delete.
-                  })
-                );
-              }
+        // Fresh second device OR invite-link join: pull directly from Google Drive.
+        if (isInviteJoin) {
+          const legacyBackup = await findDriveBackup(token);
+          if (legacyBackup || remotePayloads.length > 0) {
+            // Rule: joining via invite link wipes local data on this device and replaces it with Google Drive.
+            if (legacyBackup) {
+              const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
+              workingProducts = snapshot.products;
+              workingMovements = snapshot.movements;
+              workingNotes = snapshot.shoppingNotes || [];
+            } else {
+              workingProducts = [];
+              workingMovements = [];
+              workingNotes = [];
             }
-            purgedPhotoProductIdsRef.current.add(deletedId);
-          }
-          if (deleteTasks.length > 0) {
-            await Promise.all(deleteTasks);
-          }
-        }
-
-        // Upload any new/changed local product photos ONCE and remove superseded photo files for that product.
-        for (const p of productsRef.current) {
-          if (!p.imageDataUrl || isStaticImageRef(p.imageDataUrl)) continue;
-          const hash = computePhotoHash(p.imageDataUrl);
-          if (!hash) continue;
-          const key = `${p.id}:${hash}`;
-          if (uploadedPhotoHashesRef.current.has(key)) continue;
-          try {
-            const currentFileName = getPhotoFileName(p.id, hash);
-            const safePrefix = `${DEVICE_PHOTO_PREFIX}${p.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
-            const existingPhotos = await findDriveFilesByPrefix(token, safePrefix);
-            for (const oldFile of existingPhotos) {
-              if (oldFile.name !== currentFileName) {
-                await deleteDriveFile(token, oldFile.fileId).catch(() => {});
-              }
+            workingTombstones = { products: {}, notes: {}, movements: {} };
+            uploadedPhotoHashesRef.current.clear();
+            purgedPhotoProductIdsRef.current.clear();
+            pendingSnapshotCleanupRef.current = false;
+            localDirtyRef.current = false;
+            try {
+              localStorage.removeItem("dnevnik_local_dirty_v1");
+              sessionStorage.removeItem("dnevnik_pending_invite_v1");
+            } catch {
+              // ignore storage errors
             }
-            await uploadDriveTextFile(token, currentFileName, p.imageDataUrl);
-            uploadedPhotoHashesRef.current.add(key);
-          } catch {
-            // Will retry on next sync without blocking delta upload.
+            pendingInviteSyncRef.current = false;
+            setIsInviteFlow(false);
+            setInviteNoShopFound(false);
+            shouldPersist = true;
+            didAnyDataChange = true;
+            isSeedOnly = false;
+            showToastRef.current({
+              message: "Данные загружены из Google Drive — устройства синхронизированы.",
+            });
+          } else {
+            // Safety guard: do NOT wipe local data when signed into an empty Gmail account.
+            setInviteNoShopFound(true);
+          }
+        } else if (isSeedOnly) {
+          const legacyBackup = await findDriveBackup(token);
+          if (legacyBackup) {
+            const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
+            workingProducts = snapshot.products;
+            workingMovements = snapshot.movements;
+            workingNotes = snapshot.shoppingNotes || [];
+            shouldPersist = true;
+            didAnyDataChange = true;
+            isSeedOnly = false;
+          } else if (remotePayloads.length > 0) {
+            workingProducts = [];
+            workingMovements = [];
+            workingNotes = [];
+            shouldPersist = true;
+            didAnyDataChange = true;
+            isSeedOnly = false;
           }
         }
 
-        // If any deletion occurred, rewrite legacy tovary_backup_v1.json (only if it exists) so deleted items vanish from Drive completely.
-        if (pendingSnapshotCleanupRef.current) {
-          const existingSnapshot = await findDriveBackup(token);
-          if (existingSnapshot) {
-            await uploadDriveBackup(
-              token,
-              {
-                version: 1,
-                updatedAt: new Date().toISOString(),
-                products: productsRef.current,
-                movements: movementsRef.current,
-                shoppingNotes: shoppingNotesRef.current,
-              },
-              existingSnapshot.fileId
+        // Merge changed remote delta payloads into local state without losing simultaneous sales.
+        if (remotePayloads.length > 0) {
+          const merged = mergeSyncState({
+            localProducts: workingProducts,
+            localMovements: workingMovements,
+            localNotes: workingNotes,
+            localTombstones: workingTombstones,
+            remotePayloads,
+          });
+          workingProducts = merged.products;
+          workingMovements = merged.movements;
+          workingNotes = merged.shoppingNotes;
+          workingTombstones = merged.tombstones;
+          if (merged.changed) {
+            shouldPersist = true;
+            didAnyDataChange = true;
+          }
+
+          // Download any missing/changed photos lazily once per hash.
+          if (merged.missingPhotos.length > 0) {
+            const fetchedByProductId = new Map<string, string>();
+            await Promise.all(
+              merged.missingPhotos.map(async ({ productId, hash }) => {
+                const fileName = getPhotoFileName(productId, hash);
+                const meta = await findDriveFileByName(token, fileName);
+                if (!meta) return;
+                try {
+                  const text = await downloadDriveTextFile(token, meta.fileId);
+                  if (text && text.startsWith("data:image/")) {
+                    fetchedByProductId.set(productId, text);
+                    uploadedPhotoHashesRef.current.add(`${productId}:${hash}`);
+                  }
+                } catch {
+                  // Retry on next poll.
+                }
+              })
             );
+            if (fetchedByProductId.size > 0) {
+              workingProducts = workingProducts.map((p) => {
+                const img = fetchedByProductId.get(p.id);
+                return img ? { ...p, imageDataUrl: img } : p;
+              });
+              shouldPersist = true;
+              didAnyDataChange = true;
+            }
           }
-          pendingSnapshotCleanupRef.current = false;
+
+          if (merged.newRemoteMovementsCount > 0) {
+            showToastRef.current({
+              message: `Обновлено с другого устройства: +${merged.newRemoteMovementsCount} оп.`,
+            });
+          }
         }
 
-        const ownPayload = buildDeviceSyncPayload({
-          deviceId: ownId,
-          deviceName: deviceNameRef.current,
-          products: productsRef.current,
-          movements: movementsRef.current,
-          shoppingNotes: shoppingNotesRef.current,
-          tombstones: tombstonesRef.current,
-        });
-        const savedOwn = await uploadDriveJsonFile(
-          token,
-          ownFileName,
-          ownPayload,
-          ownSyncFileIdRef.current
-        );
-        ownSyncFileIdRef.current = savedOwn.fileId;
-        deviceList.unshift({
-          deviceId: ownId,
-          deviceName: deviceNameRef.current,
-          updatedAt: ownPayload.updatedAt,
-          fileId: savedOwn.fileId,
-          isCurrentDevice: true,
-        });
-      } else {
-        deviceList.unshift({
-          deviceId: ownId,
-          deviceName: deviceNameRef.current,
-          updatedAt: nowIso,
-          fileId: ownSyncFileIdRef.current || "",
-          isCurrentDevice: true,
-        });
-      }
+        if (shouldPersist) {
+          const prevDeletedProductCount = Object.keys(tombstonesRef.current.products).length;
+          const savedLocal = await replaceAllData(
+            workingProducts,
+            workingMovements,
+            workingNotes
+          );
+          productsRef.current = savedLocal.products;
+          movementsRef.current = savedLocal.movements;
+          shoppingNotesRef.current = savedLocal.shoppingNotes;
+          tombstonesRef.current = saveTombstones(workingTombstones);
+          if (Object.keys(workingTombstones.products).length > prevDeletedProductCount) {
+            pendingSnapshotCleanupRef.current = true;
+          }
+          setProducts(savedLocal.products);
+          setMovements(savedLocal.movements);
+          setShoppingNotes(savedLocal.shoppingNotes);
+        }
 
-      deviceList.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      setConnectedDevices(deviceList);
-      setLastSyncedAt(nowIso);
-      syncFailureCountRef.current = 0;
-      if (!pendingAutoSyncRef.current) {
-        setDriveSynced(true);
-      }
-    } catch (err) {
-      if (err instanceof DriveAuthError) {
-        clearCachedAccessToken();
-        ownSyncFileIdRef.current = null;
+        // Record each peer file's server modifiedTime ONLY after successful merge + persist.
+        for (const [fileId, modifiedTime] of downloadedMetaByFileId.entries()) {
+          peerModifiedTimesRef.current.set(fileId, modifiedTime);
+        }
+
+        const nowIso = new Date().toISOString();
+        const shouldUploadOwn =
+          !isSeedOnly &&
+          (localDirtyRef.current ||
+            pendingSnapshotCleanupRef.current ||
+            !ownFileMeta ||
+            (mode === "full" && didAnyDataChange));
+
+        if (shouldUploadOwn) {
+          const uploadSeq = dataVersionRef.current;
+
+          // Physically delete orphaned photos of deleted products from Drive.
+          const activeProductIds = new Set(productsRef.current.map((p) => p.id));
+          const deletedProductIdsToPurge = Object.keys(tombstonesRef.current.products).filter(
+            (id) => !activeProductIds.has(id) && !purgedPhotoProductIdsRef.current.has(id)
+          );
+          if (deletedProductIdsToPurge.length > 0) {
+            const allPhotoFiles = await findDriveFilesByPrefix(token, DEVICE_PHOTO_PREFIX);
+            const deleteTasks: Promise<void>[] = [];
+            for (const deletedId of deletedProductIdsToPurge) {
+              const safePrefix = `${DEVICE_PHOTO_PREFIX}${deletedId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
+              for (const f of allPhotoFiles) {
+                if (f.name.startsWith(safePrefix)) {
+                  deleteTasks.push(deleteDriveFile(token, f.fileId).catch(() => {}));
+                }
+              }
+              purgedPhotoProductIdsRef.current.add(deletedId);
+            }
+            if (deleteTasks.length > 0) {
+              await Promise.all(deleteTasks);
+            }
+          }
+
+          // Upload any new/changed local product photos ONCE and remove superseded photo files.
+          for (const p of productsRef.current) {
+            if (!p.imageDataUrl || isStaticImageRef(p.imageDataUrl)) continue;
+            const hash = computePhotoHash(p.imageDataUrl);
+            if (!hash) continue;
+            const key = `${p.id}:${hash}`;
+            if (uploadedPhotoHashesRef.current.has(key)) continue;
+            try {
+              const currentFileName = getPhotoFileName(p.id, hash);
+              const safePrefix = `${DEVICE_PHOTO_PREFIX}${p.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
+              const existingPhotos = await findDriveFilesByPrefix(token, safePrefix);
+              for (const oldFile of existingPhotos) {
+                if (oldFile.name !== currentFileName) {
+                  await deleteDriveFile(token, oldFile.fileId).catch(() => {});
+                }
+              }
+              await uploadDriveTextFile(token, currentFileName, p.imageDataUrl);
+              uploadedPhotoHashesRef.current.add(key);
+            } catch {
+              // Will retry on next push without blocking delta upload.
+            }
+          }
+
+          // If any deletion occurred, rewrite legacy tovary_backup_v1.json (only if it exists) so deleted items vanish from Drive completely.
+          if (pendingSnapshotCleanupRef.current) {
+            const existingSnapshot = await findDriveBackup(token);
+            if (existingSnapshot) {
+              await uploadDriveBackup(
+                token,
+                {
+                  version: 1,
+                  updatedAt: nowIso,
+                  products: productsRef.current,
+                  movements: movementsRef.current,
+                  shoppingNotes: shoppingNotesRef.current,
+                },
+                existingSnapshot.fileId
+              );
+            }
+            pendingSnapshotCleanupRef.current = false;
+          }
+
+          const ownPayload = buildDeviceSyncPayload({
+            deviceId: ownId,
+            deviceName: deviceNameRef.current,
+            products: productsRef.current,
+            movements: movementsRef.current,
+            shoppingNotes: shoppingNotesRef.current,
+            tombstones: tombstonesRef.current,
+          });
+          const savedOwn = await uploadDriveJsonFile(
+            token,
+            ownFileName,
+            ownPayload,
+            ownSyncFileIdRef.current
+          );
+          ownSyncFileIdRef.current = savedOwn.fileId;
+          lastOwnUpdatedAtRef.current = ownPayload.updatedAt;
+          didAnyDataChange = true;
+
+          // Clear dirty flag ONLY if no newer local edit happened while uploading!
+          if (dataVersionRef.current === uploadSeq) {
+            localDirtyRef.current = false;
+            try {
+              localStorage.removeItem("dnevnik_local_dirty_v1");
+            } catch {
+              // ignore storage errors
+            }
+          } else {
+            pendingAutoSyncRef.current = true;
+            pendingSyncModeRef.current = "push";
+          }
+        }
+
+        const deviceList: ConnectedDeviceInfo[] = [
+          {
+            deviceId: ownId,
+            deviceName: deviceNameRef.current,
+            updatedAt: lastOwnUpdatedAtRef.current || ownFileMeta?.modifiedTime || nowIso,
+            fileId: ownSyncFileIdRef.current || "",
+            isCurrentDevice: true,
+          },
+          ...Array.from(peerDeviceInfoRef.current.values()),
+        ];
+        deviceList.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        setConnectedDevices(deviceList);
+        if (didAnyDataChange || mode === "full") {
+          setLastSyncedAt(nowIso);
+        }
         syncFailureCountRef.current = 0;
-        pendingAutoSyncRef.current = false;
-        stopRetries = true;
-        setDriveConnected(false);
-        setDriveSynced(false);
-        setDriveAuthExpired(true);
-      } else {
-        hadError = true;
-        syncFailureCountRef.current += 1;
-        pendingAutoSyncRef.current = true;
+        if (!pendingAutoSyncRef.current && !localDirtyRef.current) {
+          setDriveSynced(true);
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          clearCachedAccessToken();
+          ownSyncFileIdRef.current = null;
+          syncFailureCountRef.current = 0;
+          pendingAutoSyncRef.current = false;
+          pendingSyncModeRef.current = null;
+          stopRetries = true;
+          setDriveConnected(false);
+          setDriveSynced(false);
+          setDriveAuthExpired(true);
+        } else {
+          hadError = true;
+          syncFailureCountRef.current += 1;
+          pendingAutoSyncRef.current = true;
+          pendingSyncModeRef.current = localDirtyRef.current ? "push" : "poll";
+        }
+      } finally {
+        autoSyncRunningRef.current = false;
+        if (spinnerShown) {
+          setDriveSyncing(false);
+        }
+        if (
+          !stopRetries &&
+          pendingAutoSyncRef.current &&
+          driveConnected &&
+          (typeof navigator === "undefined" || navigator.onLine)
+        ) {
+          const nextMode =
+            pendingSyncModeRef.current || (localDirtyRef.current ? "push" : "poll");
+          const delayMs = hadError
+            ? Math.min(30_000, 5_000 * 2 ** Math.max(0, syncFailureCountRef.current - 1))
+            : 1_500;
+          clearAutoSyncRetry();
+          autoSyncRetryTimerRef.current = window.setTimeout(() => {
+            autoSyncRetryTimerRef.current = null;
+            void runAutoSync(nextMode);
+          }, delayMs);
+        }
       }
-    } finally {
-      autoSyncRunningRef.current = false;
-      setDriveSyncing(false);
-      if (
-        !stopRetries &&
-        pendingAutoSyncRef.current &&
-        driveConnected &&
-        (typeof navigator === "undefined" || navigator.onLine)
-      ) {
-        const delayMs = hadError
-          ? Math.min(30_000, 5_000 * 2 ** Math.max(0, syncFailureCountRef.current - 1))
-          : 2_000;
-        clearAutoSyncRetry();
-        autoSyncRetryTimerRef.current = window.setTimeout(() => {
-          autoSyncRetryTimerRef.current = null;
-          void runAutoSync();
-        }, delayMs);
-      }
-    }
-  }, [clearAutoSyncRetry, driveConnected]);
+    },
+    [clearAutoSyncRetry, driveConnected]
+  );
 
-  // Run an immediate sync when user connects Google Drive.
+  // Run an initial full sync once when user connects Google Drive.
   useEffect(() => {
     if (!driveConnected) return;
-    void runAutoSync();
+    void runAutoSync("full");
   }, [driveConnected, runAutoSync]);
 
-  // Debounced delta upload 3s after any local change.
+  // Debounced delta upload 3s after any real local change.
   useEffect(() => {
     if (!driveConnected || dataVersion === 0) return;
     if (autoSyncTimerRef.current !== null) {
@@ -588,7 +756,7 @@ export default function App() {
     }
     autoSyncTimerRef.current = window.setTimeout(() => {
       autoSyncTimerRef.current = null;
-      void runAutoSync();
+      void runAutoSync("push");
     }, 3000);
     return () => {
       if (autoSyncTimerRef.current !== null) {
@@ -597,17 +765,17 @@ export default function App() {
     };
   }, [driveConnected, dataVersion, runAutoSync]);
 
-  // Poll peer device deltas every 20s while the app is open & visible.
+  // Quiet timestamp-only peer check every 30s while visible (downloads only changed peers, never re-uploads unchanged local data).
   useEffect(() => {
     if (!driveConnected) return;
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void runAutoSync();
+        void runAutoSync("poll");
       }
-    }, 20_000);
+    }, 30_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void runAutoSync();
+        void runAutoSync("poll");
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -625,11 +793,32 @@ export default function App() {
     return () => clearAutoSyncRetry();
   }, [clearAutoSyncRetry, driveConnected]);
 
+  // Detect invite link (?invite=1), remember it across login/reload, and open the connect sheet.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("invite") === "1") {
+      pendingInviteSyncRef.current = true;
+      setIsInviteFlow(true);
+      setInviteNoShopFound(false);
+      try {
+        sessionStorage.setItem("dnevnik_pending_invite_v1", "1");
+      } catch {
+        // ignore storage errors
+      }
+      params.delete("invite");
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+      setDriveModalOpen(true);
+    }
+  }, []);
+
   // Retry queued auto-sync when internet returns.
   useEffect(() => {
     if (!driveConnected) return;
     const onOnline = () => {
-      void runAutoSync();
+      void runAutoSync(localDirtyRef.current ? "push" : "poll");
     };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
@@ -1525,28 +1714,6 @@ export default function App() {
     showToast({ message: "Загружен пример товаров." });
   }
 
-  async function handleRestoreFromDrive(
-    nextProducts: Product[],
-    nextMovements: StockMovement[],
-    nextShoppingNotes: ShoppingNote[] = []
-  ) {
-    const saved = await replaceAllData(nextProducts, nextMovements, nextShoppingNotes);
-    productsRef.current = saved.products;
-    movementsRef.current = saved.movements;
-    shoppingNotesRef.current = saved.shoppingNotes;
-    tombstonesRef.current = saveTombstones({ products: {}, notes: {}, movements: {} });
-    setProducts(saved.products);
-    setMovements(saved.movements);
-    setShoppingNotes(saved.shoppingNotes);
-    pendingAutoSyncRef.current = false;
-    setDriveSynced(true);
-    setSearch("");
-    setResetModalOpen(false);
-    setMinusMode(false);
-    markDataDirty();
-    showToast({ message: "Данные восстановлены." });
-  }
-
   async function handleClearManualShoppingNotes() {
     const ids = shoppingNotesRef.current.map((n) => n.id);
     if (ids.length === 0) {
@@ -2134,18 +2301,12 @@ export default function App() {
         isSynced={driveSynced}
         isSyncingNow={driveSyncing}
         authExpired={driveAuthExpired}
+        isInviteFlow={isInviteFlow}
+        inviteNoShopFound={inviteNoShopFound}
         connectedDevices={connectedDevices}
         lastSyncedAt={lastSyncedAt}
-        products={products}
-        movements={movements}
-        shoppingNotes={shoppingNotes}
         onClose={() => setDriveModalOpen(false)}
-        onSyncNow={() => runAutoSync()}
-        onDeviceNameChange={(name) => {
-          deviceNameRef.current = name;
-          markDataDirty();
-        }}
-        onRestoreData={handleRestoreFromDrive}
+        onSyncNow={() => runAutoSync("full")}
         onConnectionChange={(connected, email, needsReconnect) => {
           setDriveConnected(connected);
           if (email !== undefined) {
@@ -2159,20 +2320,18 @@ export default function App() {
           } else if (!email) {
             setDriveAuthExpired(false);
             setDriveSynced(false);
+            setInviteNoShopFound(false);
             setConnectedDevices([]);
             setLastSyncedAt(null);
             ownSyncFileIdRef.current = null;
+            lastOwnUpdatedAtRef.current = "";
+            peerModifiedTimesRef.current.clear();
+            peerDeviceInfoRef.current.clear();
+            pendingSyncModeRef.current = null;
             syncFailureCountRef.current = 0;
           } else {
             setDriveSynced(false);
           }
-        }}
-        onSyncComplete={() => {
-          pendingAutoSyncRef.current = false;
-          syncFailureCountRef.current = 0;
-          setDriveAuthExpired(false);
-          setDriveSynced(true);
-          setLastSyncedAt(new Date().toISOString());
         }}
       />
 

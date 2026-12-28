@@ -5,7 +5,6 @@ export const DEVICE_SYNC_PREFIX = "dnevnik_sync_";
 export const DEVICE_PHOTO_PREFIX = "dnevnik_photo_";
 
 const DEVICE_ID_KEY = "dnevnik_device_id_v1";
-const DEVICE_NAME_KEY = "dnevnik_device_name_v1";
 const TOMBSTONES_KEY = "dnevnik_sync_tombstones_v1";
 
 export interface SyncTombstoneMap {
@@ -67,29 +66,25 @@ export function getDeviceId(): string {
 
 export function getDefaultDeviceName(): string {
   if (typeof navigator === "undefined") return "Устройство";
-  const ua = navigator.userAgent.toLowerCase();
-  if (/ipad|tablet/.test(ua)) return "Планшет";
-  if (/iphone|android.*mobile|mobile/.test(ua)) return "Телефон";
+  const ua = navigator.userAgent || "";
+  const lower = ua.toLowerCase();
+  if (/ipad/.test(lower) || (/macintosh/.test(lower) && navigator.maxTouchPoints > 1)) {
+    return "iPad";
+  }
+  if (/iphone/.test(lower)) return "iPhone";
+  if (/android/.test(lower)) {
+    return /mobile/.test(lower) ? "Android" : "Android-планшет";
+  }
+  if (/tablet/.test(lower)) return "Планшет";
+  if (/mobile/.test(lower)) return "Телефон";
+  if (/windows/.test(lower)) return "Windows";
+  if (/macintosh|mac os x/.test(lower)) return "Mac";
+  if (/linux/.test(lower)) return "Linux";
   return "Компьютер";
 }
 
 export function getDeviceName(): string {
-  try {
-    const saved = localStorage.getItem(DEVICE_NAME_KEY)?.trim();
-    return saved || getDefaultDeviceName();
-  } catch {
-    return getDefaultDeviceName();
-  }
-}
-
-export function setDeviceName(name: string): string {
-  const cleaned = name.trim().slice(0, 32) || getDefaultDeviceName();
-  try {
-    localStorage.setItem(DEVICE_NAME_KEY, cleaned);
-  } catch {
-    // ignore storage errors
-  }
-  return cleaned;
+  return getDefaultDeviceName();
 }
 
 export function loadTombstones(): SyncTombstoneMap {
