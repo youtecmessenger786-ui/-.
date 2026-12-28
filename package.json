@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "test": "tsx --test tests/sync.test.ts",
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",

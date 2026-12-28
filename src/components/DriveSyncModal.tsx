@@ -315,7 +315,7 @@ export function DriveSyncModal({
                     <strong className="text-[#0E1E24] dark:text-[#EDF2F4]">
                       общий Gmail лавки
                     </strong>{" "}
-                    — данные с Google Drive загрузятся сюда автоматически и заменят текущие.
+                    — используйте новый профиль браузера без местных записей. Данные лавки загрузятся из Google Drive.
                   </>
                 ) : (
                   <>

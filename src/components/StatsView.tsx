@@ -302,6 +302,7 @@ export function StatsView({ products, movements, onUndoMovement }: StatsViewProp
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">
                       {m.productName}
+                      {m.deviceId && <small className="block opacity-70">{m.deviceName} · {m.deviceId.slice(-4)}</small>}
                     </div>
                     <div className="text-xs text-[#6B7280] dark:text-[#8B93A1] mt-0.5">
                       {period === "today"

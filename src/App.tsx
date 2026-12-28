@@ -20,14 +20,9 @@ import {
 import type { AppView, Product, ShoppingNote, StockMovement } from "./types";
 import {
   loadAllData,
-  putMovement,
-  putProduct,
-  putShoppingNote,
-  removeMovement,
-  removeProduct,
-  removeShoppingNote,
+  commitBatch, type Batch, readDeletes, getSeedProducts,
   replaceAllData,
-  resetToSeedData,
+
   setDbErrorHandler,
 } from "./utils/db";
 import {
@@ -64,21 +59,15 @@ import { compressImageFile } from "./utils/image";
 import { identifyPhotoWithCatalog } from "./utils/identifyPhoto";
 import {
   DriveAuthError,
-  deleteDriveFile,
   downloadDriveBackup,
-  downloadDriveJsonFile,
   downloadDriveTextFile,
   findDeviceSyncFiles,
   findDriveBackup,
   findDriveFileByName,
-  findDriveFilesByPrefix,
-  uploadDriveBackup,
-  uploadDriveJsonFile,
   uploadDriveTextFile,
 } from "./utils/driveSync";
 import {
   type ConnectedDeviceInfo,
-  DEVICE_PHOTO_PREFIX,
   DEVICE_SYNC_PREFIX,
   type DeviceSyncPayload,
   buildDeviceSyncPayload,
@@ -90,8 +79,10 @@ import {
   isUntouchedSeedCatalog,
   loadTombstones,
   mergeSyncState,
-  saveTombstones,
+  stockBalance, stockFields,
 } from "./utils/multiDeviceSync";
+
+import {readDevice,saveDevice,orphanBackups,recoverLegacy} from "./utils/checkpoint";
 
 interface ToastState {
   message: string;
@@ -173,7 +164,7 @@ export default function App() {
   const peerDeviceInfoRef = useRef<Map<string, ConnectedDeviceInfo>>(new Map());
   const lastOwnUpdatedAtRef = useRef<string>("");
   const uploadedPhotoHashesRef = useRef<Set<string>>(new Set());
-  const purgedPhotoProductIdsRef = useRef<Set<string>>(new Set());
+
   const pendingSnapshotCleanupRef = useRef(false);
   const tombstonesRef = useRef(loadTombstones());
   const autoSyncTimerRef = useRef<number | null>(null);
@@ -194,15 +185,33 @@ export default function App() {
   const productsRef = useRef<Product[]>(products);
   const movementsRef = useRef<StockMovement[]>(movements);
   const shoppingNotesRef = useRef<ShoppingNote[]>(shoppingNotes);
-  useEffect(() => {
-    productsRef.current = products;
-  }, [products]);
-  useEffect(() => {
-    movementsRef.current = movements;
-  }, [movements]);
-  useEffect(() => {
-    shoppingNotesRef.current = shoppingNotes;
-  }, [shoppingNotes]);
+  const pendingWrite = useRef<Promise<void>>(Promise.resolve());
+  const failed = useRef(false);
+  const [legacyWarning, setLegacyWarning] = useState(false);
+  const [fatal, setFatal] = useState("");
+  function persist(batch: Batch) {
+    const deletes = tombstonesRef.current;
+    const task = pendingWrite.current.then(() => commitBatch(batch, deletes));
+    pendingWrite.current = task;
+    return task;
+  }
+  function adjust(rows: Product[]): StockMovement[] {
+    const changes: StockMovement[] = [];
+    for (const row of rows) {
+      const prev = productsRef.current.find(p => p.id === row.id);
+      if (!prev) continue;
+      const delta = roundQty(stockBalance(row) - stockBalance(prev));
+      if (!delta) continue;
+      changes.push({id:generateId(), productId:row.id, productName:row.name,
+        type:delta>0?"incoming":"sale", delta, price:0, source:"edit", adjustment:true,
+        createdAt:row.updatedAt, deviceId:deviceIdRef.current, deviceName:deviceNameRef.current});
+    }
+    if (changes.length) {
+      movementsRef.current = [...changes, ...movementsRef.current];
+      setMovements(movementsRef.current);
+    }
+    return changes;
+  }
   useEffect(() => {
     minusSessionSalesRef.current = minusSessionSales;
   }, [minusSessionSales]);
@@ -284,20 +293,15 @@ export default function App() {
       for (const id of ids) {
         if (id) next[kind][id] = ts;
       }
-      tombstonesRef.current = saveTombstones(next);
+      tombstonesRef.current = next;
       pendingSnapshotCleanupRef.current = true;
-      if (kind === "products") {
-        for (const id of ids) {
-          purgedPhotoProductIdsRef.current.delete(id);
-        }
-      }
     },
     []
   );
 
   const runAutoSync = useCallback(
     async (mode: "full" | "push" | "poll" = "full") => {
-      if (!driveConnected) return;
+      if (!driveConnected || loading || failed.current) return;
       const token = getCachedAccessToken();
       if (!token) {
         setDriveConnected(false);
@@ -335,9 +339,30 @@ export default function App() {
       let hadError = false;
       let stopRetries = false;
       try {
+        const assertSession = () => {
+          if (failed.current || token !== getCachedAccessToken()) throw new Error("Сеанс изменился");
+        };
+        const account = driveEmailRef.current?.trim().toLowerCase();
+        const bound = localStorage.getItem("dnevnik_account");
+        if (!account || (bound && account !== bound)) {
+          setDriveConnected(false);
+          clearCachedAccessToken();
+          window.alert("Войдите в аккаунт Google этой лавки. Для другой лавки нужен отдельный профиль браузера.");
+          return;
+        }
         const ownId = deviceIdRef.current;
+        if (ownId === "localdevice") throw new Error("Нет идентификатора устройства");
         const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
         const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
+        assertSession();
+        if (mode === "full" || pendingInviteSyncRef.current || !syncFiles.length) {
+          const backups = await findDeviceSyncFiles(token,"dnevnik_backup_");
+          const fallback = orphanBackups(syncFiles,backups);
+          if (fallback.length) {
+            syncFiles.push(...fallback);
+            showToastRef.current({message:"Для части устройств найдены только резервные копии. Проверьте последние продажи."});
+          }
+        }
         const ownFileMeta = syncFiles.find((f) => f.name === ownFileName) || null;
         if (ownFileMeta) {
           ownSyncFileIdRef.current = ownFileMeta.fileId;
@@ -346,7 +371,8 @@ export default function App() {
           }
         }
 
-        const otherFiles = syncFiles.filter((f) => f.name !== ownFileName);
+        ownSyncFileIdRef.current = ownFileMeta?.fileId ?? null;
+        const otherFiles = syncFiles.filter(f => f.fileId !== ownFileMeta?.fileId || mode === "full" || pendingInviteSyncRef.current);
         const activePeerIds = new Set(otherFiles.map((f) => f.fileId));
         for (const cachedId of Array.from(peerModifiedTimesRef.current.keys())) {
           if (!activePeerIds.has(cachedId)) {
@@ -368,7 +394,7 @@ export default function App() {
         // Quiet fast-path: nothing changed locally and no peer file changed on Google Drive!
         if (
           mode === "poll" &&
-          changedOtherFiles.length === 0 &&
+          changedOtherFiles.length === 0 && !productsRef.current.some(p=>p.pendingPhotoHash) &&
           !hasLocalChangesToPush &&
           !isInviteJoin
         ) {
@@ -402,100 +428,83 @@ export default function App() {
         await Promise.all(
           changedOtherFiles.map(async (file) => {
             try {
-              const payload = await downloadDriveJsonFile<DeviceSyncPayload>(
+              const payload = await readDevice(
                 token,
                 file.fileId
               );
               if (payload && payload.deviceId && Array.isArray(payload.products)) {
                 remotePayloads.push(payload);
                 downloadedMetaByFileId.set(file.fileId, file.modifiedTime);
-                peerDeviceInfoRef.current.set(file.fileId, {
+                if (payload.deviceId !== ownId) peerDeviceInfoRef.current.set(file.fileId, {
                   deviceId: payload.deviceId,
                   deviceName: payload.deviceName || "Устройство",
                   updatedAt: payload.updatedAt || file.modifiedTime,
                   fileId: file.fileId,
-                  isCurrentDevice: false,
+                  isCurrentDevice: payload.deviceId === ownId,
                 });
               }
-            } catch {
-              // Skip unreadable peer delta file rather than marking it synced.
-            }
+            } catch (error) { throw error; }
           })
         );
-
+        if (remotePayloads.length !== changedOtherFiles.length ||
+            remotePayloads.some(p=>p.version !== 1 || !Array.isArray(p.movements) ||
+              p.products.some(item=>!item.id || !Number.isFinite(item.quantity) || typeof item.updatedAt!=="string") ||
+              !Array.isArray(p.shoppingNotes) || p.movements.some(m=>!m.id || !Number.isFinite(m.delta)))) {
+          throw new Error("Повреждён файл устройства");
+        }
+        await pendingWrite.current;
+        assertSession();
+        if (recoverLegacy(remotePayloads,movementsRef.current)) {
+          setLegacyWarning(true);
+        }
+        const readVersion = dataVersionRef.current;
+        let joining = false;
+        let missingPhoto = false;
         let workingProducts = productsRef.current;
         let workingMovements = movementsRef.current;
         let workingNotes = shoppingNotesRef.current;
         let workingTombstones = tombstonesRef.current;
         let shouldPersist = false;
         let didAnyDataChange = false;
-        let isSeedOnly = isUntouchedSeedCatalog(
-          workingProducts,
-          workingMovements,
-          workingNotes
-        );
-
-        // Fresh second device OR invite-link join: pull directly from Google Drive.
-        if (isInviteJoin) {
-          const legacyBackup = await findDriveBackup(token);
-          if (legacyBackup || remotePayloads.length > 0) {
-            // Rule: joining via invite link wipes local data on this device and replaces it with Google Drive.
-            if (legacyBackup) {
-              const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
-              workingProducts = snapshot.products;
-              workingMovements = snapshot.movements;
-              workingNotes = snapshot.shoppingNotes || [];
-            } else {
-              workingProducts = [];
-              workingMovements = [];
-              workingNotes = [];
-            }
-            workingTombstones = { products: {}, notes: {}, movements: {} };
-            uploadedPhotoHashesRef.current.clear();
-            purgedPhotoProductIdsRef.current.clear();
-            pendingSnapshotCleanupRef.current = false;
-            localDirtyRef.current = false;
-            try {
-              localStorage.removeItem("dnevnik_local_dirty_v1");
-              sessionStorage.removeItem("dnevnik_pending_invite_v1");
-            } catch {
-              // ignore storage errors
-            }
-            pendingInviteSyncRef.current = false;
-            setIsInviteFlow(false);
-            setInviteNoShopFound(false);
-            shouldPersist = true;
-            didAnyDataChange = true;
-            isSeedOnly = false;
-            showToastRef.current({
-              message: "Данные загружены из Google Drive — устройства синхронизированы.",
-            });
-          } else {
-            // Safety guard: do NOT wipe local data when signed into an empty Gmail account.
+        const virgin = !localDirtyRef.current && !Object.values(workingTombstones).some(map=>Object.keys(map).length)
+          && isUntouchedSeedCatalog(workingProducts, workingMovements, workingNotes)
+          && (workingProducts.length === 0 || (workingProducts.length === getSeedProducts().length &&
+            getSeedProducts().every(seed=>workingProducts.some(p=>p.id===seed.id && p.name===seed.name && p.quantity===seed.quantity && p.imageDataUrl===seed.imageDataUrl))));
+        if (isInviteJoin && bound === account && !virgin) {
+          pendingInviteSyncRef.current = false;
+          sessionStorage.removeItem("dnevnik_pending_invite_v1");
+          setIsInviteFlow(false);
+        }
+        let isSeedOnly = virgin;
+        if ((isInviteJoin && bound !== account) || virgin) {
+          const legacy = remotePayloads.length ? null : await findDriveBackup(token);
+          if (isInviteJoin && !legacy && !remotePayloads.length) {
             setInviteNoShopFound(true);
+            return;
           }
-        } else if (isSeedOnly) {
-          const legacyBackup = await findDriveBackup(token);
-          if (legacyBackup) {
-            const snapshot = await downloadDriveBackup(token, legacyBackup.fileId);
-            workingProducts = snapshot.products;
-            workingMovements = snapshot.movements;
-            workingNotes = snapshot.shoppingNotes || [];
-            shouldPersist = true;
-            didAnyDataChange = true;
-            isSeedOnly = false;
-          } else if (remotePayloads.length > 0) {
-            workingProducts = [];
-            workingMovements = [];
-            workingNotes = [];
-            shouldPersist = true;
-            didAnyDataChange = true;
+          if (isInviteJoin && !virgin && bound !== account) {
+            pendingInviteSyncRef.current = false;
+            sessionStorage.removeItem("dnevnik_pending_invite_v1");
+            setIsInviteFlow(false);
+            setDriveConnected(false);
+            clearCachedAccessToken();
+            window.alert("На устройстве есть данные. Для подключения без потери записей откройте приглашение в чистом профиле браузера.");
+            return;
+          }
+          if (legacy || remotePayloads.length) {
+            const snapshot = legacy ? await downloadDriveBackup(token,legacy.fileId) : null;
+            workingProducts = snapshot?.products ?? [];
+            workingMovements = snapshot?.movements ?? [];
+            workingNotes = snapshot?.shoppingNotes ?? [];
+            joining = isInviteJoin;
+            shouldPersist = didAnyDataChange = true;
             isSeedOnly = false;
           }
         }
 
+        localStorage.setItem("dnevnik_account",account);
         // Merge changed remote delta payloads into local state without losing simultaneous sales.
-        if (remotePayloads.length > 0) {
+        if (remotePayloads.length > 0 || workingProducts.some(p=>p.pendingPhotoHash)) {
           const merged = mergeSyncState({
             localProducts: workingProducts,
             localMovements: workingMovements,
@@ -519,22 +528,23 @@ export default function App() {
               merged.missingPhotos.map(async ({ productId, hash }) => {
                 const fileName = getPhotoFileName(productId, hash);
                 const meta = await findDriveFileByName(token, fileName);
-                if (!meta) return;
+                if (!meta) { missingPhoto = true; return; }
                 try {
                   const text = await downloadDriveTextFile(token, meta.fileId);
-                  if (text && text.startsWith("data:image/")) {
+                  if (text && text.startsWith("data:image/") && computePhotoHash(text) === hash) {
                     fetchedByProductId.set(productId, text);
                     uploadedPhotoHashesRef.current.add(`${productId}:${hash}`);
-                  }
-                } catch {
-                  // Retry on next poll.
+                  } else missingPhoto = true;
+                } catch (error) {
+                  if (error instanceof DriveAuthError) throw error;
+                  missingPhoto = true;
                 }
               })
             );
             if (fetchedByProductId.size > 0) {
               workingProducts = workingProducts.map((p) => {
                 const img = fetchedByProductId.get(p.id);
-                return img ? { ...p, imageDataUrl: img } : p;
+                return img ? { ...p, imageDataUrl: img, pendingPhotoHash:undefined } : p;
               });
               shouldPersist = true;
               didAnyDataChange = true;
@@ -548,30 +558,50 @@ export default function App() {
           }
         }
 
+        assertSession();
+        if (readVersion !== dataVersionRef.current) {
+          pendingAutoSyncRef.current = true;
+          pendingSyncModeRef.current = "full";
+          return;
+        }
         if (shouldPersist) {
           const prevDeletedProductCount = Object.keys(tombstonesRef.current.products).length;
-          const savedLocal = await replaceAllData(
+          const saving = replaceAllData(
             workingProducts,
             workingMovements,
-            workingNotes
+            workingNotes, workingTombstones
           );
+          pendingWrite.current = saving.then(()=>undefined);
+          void pendingWrite.current.catch(()=>{});
+          // Publish synchronously so any tap during IndexedDB commit builds on the merged state.
+          const savedLocal = {products:workingProducts,movements:workingMovements,shoppingNotes:workingNotes};
           productsRef.current = savedLocal.products;
           movementsRef.current = savedLocal.movements;
           shoppingNotesRef.current = savedLocal.shoppingNotes;
-          tombstonesRef.current = saveTombstones(workingTombstones);
+          tombstonesRef.current = workingTombstones;
           if (Object.keys(workingTombstones.products).length > prevDeletedProductCount) {
             pendingSnapshotCleanupRef.current = true;
           }
           setProducts(savedLocal.products);
           setMovements(savedLocal.movements);
           setShoppingNotes(savedLocal.shoppingNotes);
+          await saving;
+          if (joining) {
+            pendingInviteSyncRef.current = false;
+            sessionStorage.removeItem("dnevnik_pending_invite_v1");
+            setIsInviteFlow(false);
+            setInviteNoShopFound(false);
+          }
         }
 
         // Record each peer file's server modifiedTime ONLY after successful merge + persist.
         for (const [fileId, modifiedTime] of downloadedMetaByFileId.entries()) {
-          peerModifiedTimesRef.current.set(fileId, modifiedTime);
+          if (!missingPhoto) peerModifiedTimesRef.current.set(fileId, modifiedTime);
+          else peerModifiedTimesRef.current.delete(fileId);
         }
 
+        if (missingPhoto) setDriveSynced(false);
+        if (missingPhoto) showToastRef.current({message:"Не все фотографии доступны. Учёт сохранён."});
         const nowIso = new Date().toISOString();
         const shouldUploadOwn =
           !isSeedOnly &&
@@ -581,92 +611,40 @@ export default function App() {
             (mode === "full" && didAnyDataChange));
 
         if (shouldUploadOwn) {
+          await pendingWrite.current;
+          assertSession();
           const uploadSeq = dataVersionRef.current;
-
-          // Physically delete orphaned photos of deleted products from Drive.
-          const activeProductIds = new Set(productsRef.current.map((p) => p.id));
-          const deletedProductIdsToPurge = Object.keys(tombstonesRef.current.products).filter(
-            (id) => !activeProductIds.has(id) && !purgedPhotoProductIdsRef.current.has(id)
-          );
-          if (deletedProductIdsToPurge.length > 0) {
-            const allPhotoFiles = await findDriveFilesByPrefix(token, DEVICE_PHOTO_PREFIX);
-            const deleteTasks: Promise<void>[] = [];
-            for (const deletedId of deletedProductIdsToPurge) {
-              const safePrefix = `${DEVICE_PHOTO_PREFIX}${deletedId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
-              for (const f of allPhotoFiles) {
-                if (f.name.startsWith(safePrefix)) {
-                  deleteTasks.push(deleteDriveFile(token, f.fileId).catch(() => {}));
-                }
-              }
-              purgedPhotoProductIdsRef.current.add(deletedId);
-            }
-            if (deleteTasks.length > 0) {
-              await Promise.all(deleteTasks);
-            }
-          }
-
-          // Upload any new/changed local product photos ONCE and remove superseded photo files.
-          for (const p of productsRef.current) {
+          const rows = productsRef.current;
+          const ownPayload = buildDeviceSyncPayload({
+            deviceId: ownId, deviceName: deviceNameRef.current,
+            products: rows, movements: movementsRef.current,
+            shoppingNotes: shoppingNotesRef.current, tombstones: tombstonesRef.current,
+          });
+          // A previous snapshot may still reference an older photo.
+          for (const p of rows) {
             if (!p.imageDataUrl || isStaticImageRef(p.imageDataUrl)) continue;
             const hash = computePhotoHash(p.imageDataUrl);
-            if (!hash) continue;
-            const key = `${p.id}:${hash}`;
+            const key = p.id + ":" + hash;
             if (uploadedPhotoHashesRef.current.has(key)) continue;
-            try {
-              const currentFileName = getPhotoFileName(p.id, hash);
-              const safePrefix = `${DEVICE_PHOTO_PREFIX}${p.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}_`;
-              const existingPhotos = await findDriveFilesByPrefix(token, safePrefix);
-              for (const oldFile of existingPhotos) {
-                if (oldFile.name !== currentFileName) {
-                  await deleteDriveFile(token, oldFile.fileId).catch(() => {});
-                }
-              }
-              await uploadDriveTextFile(token, currentFileName, p.imageDataUrl);
-              uploadedPhotoHashesRef.current.add(key);
-            } catch {
-              // Will retry on next push without blocking delta upload.
-            }
+            const name = getPhotoFileName(p.id,hash);
+            if (!await findDriveFileByName(token,name)) await uploadDriveTextFile(token,name,p.imageDataUrl);
+            uploadedPhotoHashesRef.current.add(key);
           }
-
-          // If any deletion occurred, rewrite legacy tovary_backup_v1.json (only if it exists) so deleted items vanish from Drive completely.
-          if (pendingSnapshotCleanupRef.current) {
-            const existingSnapshot = await findDriveBackup(token);
-            if (existingSnapshot) {
-              await uploadDriveBackup(
-                token,
-                {
-                  version: 1,
-                  updatedAt: nowIso,
-                  products: productsRef.current,
-                  movements: movementsRef.current,
-                  shoppingNotes: shoppingNotesRef.current,
-                },
-                existingSnapshot.fileId
-              );
-            }
-            pendingSnapshotCleanupRef.current = false;
-          }
-
-          const ownPayload = buildDeviceSyncPayload({
-            deviceId: ownId,
-            deviceName: deviceNameRef.current,
-            products: productsRef.current,
-            movements: movementsRef.current,
-            shoppingNotes: shoppingNotesRef.current,
-            tombstones: tombstonesRef.current,
-          });
-          const savedOwn = await uploadDriveJsonFile(
+          assertSession();
+          const savedOwn = await saveDevice(
             token,
             ownFileName,
             ownPayload,
             ownSyncFileIdRef.current
           );
+          assertSession();
+          pendingSnapshotCleanupRef.current = false;
           ownSyncFileIdRef.current = savedOwn.fileId;
           lastOwnUpdatedAtRef.current = ownPayload.updatedAt;
           didAnyDataChange = true;
 
           // Clear dirty flag ONLY if no newer local edit happened while uploading!
-          if (dataVersionRef.current === uploadSeq) {
+          if (!failed.current && dataVersionRef.current === uploadSeq) {
             localDirtyRef.current = false;
             try {
               localStorage.removeItem("dnevnik_local_dirty_v1");
@@ -695,7 +673,7 @@ export default function App() {
           setLastSyncedAt(nowIso);
         }
         syncFailureCountRef.current = 0;
-        if (!pendingAutoSyncRef.current && !localDirtyRef.current) {
+        if (!missingPhoto && !pendingAutoSyncRef.current && !localDirtyRef.current) {
           setDriveSynced(true);
         }
       } catch (err) {
@@ -710,6 +688,8 @@ export default function App() {
           setDriveSynced(false);
           setDriveAuthExpired(true);
         } else {
+          setDriveSynced(false);
+          if (!syncFailureCountRef.current) showToastRef.current({message:"Не удалось завершить синхронизацию. Повторим автоматически."});
           hadError = true;
           syncFailureCountRef.current += 1;
           pendingAutoSyncRef.current = true;
@@ -739,7 +719,7 @@ export default function App() {
         }
       }
     },
-    [clearAutoSyncRetry, driveConnected]
+    [clearAutoSyncRetry, driveConnected, loading]
   );
 
   // Run an initial full sync once when user connects Google Drive.
@@ -827,20 +807,26 @@ export default function App() {
   // Surface IndexedDB write failures as a visible toast.
   useEffect(() => {
     setDbErrorHandler((message) => {
-      showToastRef.current({ message });
+      failed.current = true;
+      setFatal(message + " Синхронизация остановлена. Перезагрузите страницу и проверьте последнюю операцию.");
     });
     return () => setDbErrorHandler(null);
   }, []);
 
   useEffect(() => {
     let active = true;
-    loadAllData()
-      .then((data) => {
+    Promise.all([loadAllData(),readDeletes()])
+      .then(([data,deletes]) => {
         if (!active) return;
+        if (deletes) tombstonesRef.current = deletes;
+        productsRef.current = data.products;
+        movementsRef.current = data.movements;
+        shoppingNotesRef.current = data.shoppingNotes;
         setProducts(data.products);
         setMovements(data.movements);
         setShoppingNotes(data.shoppingNotes);
       })
+      .catch(() => { failed.current = true; setFatal("Не удалось открыть локальные данные. Не очищайте хранилище браузера."); })
       .finally(() => {
         if (active) setLoading(false);
       });
@@ -943,16 +929,18 @@ export default function App() {
     delta: number,
     source: "tap" | "checker" | "edit"
   ) {
-    const current = productsRef.current.find((p) => p.id === product.id) ?? product;
+    const current = productsRef.current.find(p => p.id === product.id);
+    if (!current) return;
     const now = new Date().toISOString();
-    const nextQty = roundQty(Math.max(0, current.quantity + delta));
-    const actualDelta = roundQty(nextQty - current.quantity);
+    const actualDelta = roundQty(Math.max(-current.quantity, delta));
+    const balance = stockFields(stockBalance(current) + actualDelta);
+    const nextQty = balance.quantity;
     if (actualDelta === 0) return;
 
     const prevMax = getMaxQuantity(current);
     const updatedProduct: Product = {
       ...current,
-      quantity: nextQty,
+      ...balance,
       maxQuantity: Math.max(prevMax, nextQty),
       updatedAt: now,
     };
@@ -962,7 +950,7 @@ export default function App() {
       productId: current.id,
       productName: current.name,
       type: actualDelta < 0 ? "sale" : "incoming",
-      delta: actualDelta,
+      delta: actualDelta, deviceId:deviceIdRef.current, deviceName:deviceNameRef.current,
       price: current.salePrice,
       purchasePrice: current.purchasePrice,
       prevMaxQuantity: prevMax,
@@ -987,7 +975,7 @@ export default function App() {
       setMinusSessionSales(nextSession);
     }
 
-    await Promise.all([putProduct(updatedProduct), putMovement(movement)]);
+    await persist({products:[updatedProduct],movements:[movement]});
 
     if (source !== "tap") {
       showToast({
@@ -1002,7 +990,8 @@ export default function App() {
   }
 
   async function handleUndoMovement(movement: StockMovement) {
-    const target = productsRef.current.find((p) => p.id === movement.productId);
+    if (!movementsRef.current.some(m=>m.id===movement.id)) return;
+    const target = productsRef.current.find(p=>p.id===movement.productId);
     setMovements((prev) => prev.filter((m) => m.id !== movement.id));
     movementsRef.current = movementsRef.current.filter((m) => m.id !== movement.id);
     recordTombstone("movements", [movement.id]);
@@ -1021,17 +1010,18 @@ export default function App() {
         setMinusSessionSales(nextSession);
       }
     }
-    await removeMovement(movement.id);
+
 
     if (target) {
-      const revertedQty = roundQty(Math.max(0, target.quantity - movement.delta));
+      const balance = stockFields(stockBalance(target) - movement.delta);
+      const revertedQty = balance.quantity;
       const revertedMax =
         movement.delta > 0 && typeof movement.prevMaxQuantity === "number"
           ? Math.max(revertedQty, movement.prevMaxQuantity)
           : Math.max(revertedQty, getMaxQuantity(target));
       const updated: Product = {
         ...target,
-        quantity: revertedQty,
+        ...balance,
         maxQuantity: revertedMax,
         updatedAt: new Date().toISOString(),
       };
@@ -1039,14 +1029,15 @@ export default function App() {
         p.id === target.id ? updated : p
       );
       setProducts((prev) => prev.map((p) => (p.id === target.id ? updated : p)));
-      await putProduct(updated);
+      await persist({products:[updated],removeMovements:[movement.id]});
       if (movement.source !== "tap") {
         showToast({
           message: `Отменено: ${target.name} (сейчас ${formatNumber(revertedQty)})`,
         });
       }
     } else {
-      showToast({ message: "Запись удалена из истории." });
+      await persist({removeMovements:[movement.id]});
+      showToast({message:"Запись удалена из истории."});
     }
   }
 
@@ -1058,7 +1049,7 @@ export default function App() {
   }
 
   async function handleCancelSellSession() {
-    const allMovements = Object.values(minusSessionSalesRef.current).flat();
+    const allMovements = Object.values(minusSessionSalesRef.current).flat().filter(m=>movementsRef.current.some(row=>row.id===m.id));
     if (allMovements.length === 0) {
       setMinusMode(false);
       return;
@@ -1078,10 +1069,11 @@ export default function App() {
     const nextProducts = productsRef.current.map((p) => {
       const totalDelta = deltaByProduct.get(p.id);
       if (!totalDelta) return p;
-      const revertedQty = roundQty(Math.max(0, p.quantity - totalDelta));
+      const balance = stockFields(stockBalance(p) - totalDelta);
+      const revertedQty = balance.quantity;
       const updated: Product = {
         ...p,
-        quantity: revertedQty,
+        ...balance,
         maxQuantity: Math.max(revertedQty, getMaxQuantity(p)),
         updatedAt: now,
       };
@@ -1097,10 +1089,7 @@ export default function App() {
     markDataDirty();
     setMinusMode(false);
 
-    await Promise.all([
-      ...allMovements.map((m) => removeMovement(m.id)),
-      ...updatedProducts.map((p) => putProduct(p)),
-    ]);
+    await persist({products:updatedProducts,removeMovements:[...idsToRemove]});
 
     showToast({ message: "Продажа отменена — остатки возвращены." });
   }
@@ -1126,7 +1115,7 @@ export default function App() {
       shoppingNotesRef.current = [note, ...shoppingNotesRef.current];
       setShoppingNotes((list) => [note, ...list]);
       markDataDirty();
-      void putShoppingNote(note);
+      await persist({notes:[note]});
     }
 
     setShoppingFocusProductId(product.id);
@@ -1138,7 +1127,7 @@ export default function App() {
     setShoppingNotes((list) => list.filter((n) => n.id !== noteId));
     recordTombstone("notes", [noteId]);
     markDataDirty();
-    await removeShoppingNote(noteId);
+    await persist({removeNotes:[noteId]});
   }
 
   async function handleSaveInlineNote(input: {
@@ -1157,7 +1146,7 @@ export default function App() {
       const prev = shoppingNotesRef.current.find((n) => n.id === input.id);
       if (!prev) return;
       const updated: ShoppingNote = {
-        ...prev,
+        ...prev, createdAt:new Date().toISOString(),
         name: trimmedName,
         imageDataUrl:
           input.imageDataUrl !== undefined
@@ -1183,7 +1172,7 @@ export default function App() {
         list.map((n) => (n.id === input.id ? updated : n))
       );
       markDataDirty();
-      await putShoppingNote(updated);
+      await persist({notes:[updated]});
       return;
     }
 
@@ -1217,7 +1206,7 @@ export default function App() {
     shoppingNotesRef.current = [created, ...shoppingNotesRef.current];
     setShoppingNotes((list) => [created, ...list]);
     markDataDirty();
-    await putShoppingNote(created);
+    await persist({notes:[created]});
     showToast({ message: `В списке: ${created.name}` });
   }
 
@@ -1247,16 +1236,18 @@ export default function App() {
       ...prev,
       name: nextName,
       imageDataUrl: nextImage,
-      quantity: nextQty,
+      pendingPhotoHash: nextImage === prev.imageDataUrl ? prev.pendingPhotoHash : undefined,
+      quantity: nextQty, deficit: patch.quantity === undefined ? prev.deficit : 0,
       maxQuantity: Math.max(getMaxQuantity(prev), nextQty),
       updatedAt: new Date().toISOString(),
     };
+    const corrections = adjust([updated]);
     productsRef.current = productsRef.current.map((p) =>
       p.id === productId ? updated : p
     );
     setProducts((list) => list.map((p) => (p.id === productId ? updated : p)));
     markDataDirty();
-    await putProduct(updated);
+    await persist({products:[updated],movements:corrections});
     if (nextQty === 0 && prev.quantity > 0) {
       showToast({ message: `Снят с витрины: ${updated.name}` });
     } else if (nextQty !== prev.quantity) {
@@ -1379,10 +1370,11 @@ export default function App() {
       return;
     }
 
+    const corrections = adjust(updatedList);
     productsRef.current = nextProducts;
     setProducts(nextProducts);
     markDataDirty();
-    await Promise.all(updatedList.map((p) => putProduct(p)));
+    await persist({products:updatedList,movements:corrections});
 
     showToast({
       message:
@@ -1397,16 +1389,17 @@ export default function App() {
           if (!snap) return p;
           const restored: Product = {
             ...p,
-            quantity: snap.quantity,
+            ...stockFields(stockBalance(p)+snap.quantity),
             updatedAt: new Date().toISOString(),
           };
           restoredList.push(restored);
           return restored;
         });
+        const changes = adjust(restoredList);
         productsRef.current = restoredAll;
         setProducts(restoredAll);
         markDataDirty();
-        void Promise.all(restoredList.map((p) => putProduct(p)));
+        void persist({products:restoredList,movements:changes});
         showToast({ message: "Остатки возвращены." });
       },
     });
@@ -1479,10 +1472,7 @@ export default function App() {
     markDataDirty();
     handleCancelSelect();
 
-    await Promise.all([
-      ...ids.map((id) => removeProduct(id)),
-      ...relatedNoteIds.map((id) => removeShoppingNote(id)),
-    ]);
+    await persist({removeProducts:ids,removeNotes:relatedNoteIds});
 
     showToast({
       message: singleName
@@ -1525,7 +1515,7 @@ export default function App() {
       shoppingNotesRef.current = [...toAdd, ...shoppingNotesRef.current];
       setShoppingNotes((list) => [...toAdd, ...list]);
       markDataDirty();
-      await Promise.all(toAdd.map((n) => putShoppingNote(n)));
+      await persist({notes:toAdd});
       showToast({
         message: `В список отправлено: ${toAdd.length}`,
       });
@@ -1570,12 +1560,13 @@ export default function App() {
           : current.salePrice;
 
       const prevMax = getMaxQuantity(current);
-      const nextQty = roundQty(current.quantity + safeQty);
+      const nextQty = stockFields(stockBalance(current)+safeQty).quantity;
       const updated: Product = {
         ...current,
         name: product.name || current.name,
         imageDataUrl: product.imageDataUrl ?? current.imageDataUrl,
-        quantity: nextQty,
+        pendingPhotoHash: product.imageDataUrl && product.imageDataUrl !== current.imageDataUrl ? undefined : current.pendingPhotoHash,
+        ...stockFields(stockBalance(current)+safeQty),
         maxQuantity: Math.max(prevMax, nextQty),
         purchasePrice: nextPurchasePrice,
         salePrice: nextSalePrice,
@@ -1588,7 +1579,7 @@ export default function App() {
         productId: current.id,
         productName: updated.name,
         type: "incoming",
-        delta: safeQty,
+        delta:safeQty,deviceId:deviceIdRef.current,deviceName:deviceNameRef.current,
         price: nextSalePrice,
         purchasePrice: nextPurchasePrice,
         prevMaxQuantity: prevMax,
@@ -1634,7 +1625,7 @@ export default function App() {
           productId: created.id,
           productName: created.name,
           type: "incoming",
-          delta: safeQty,
+          delta:safeQty,deviceId:deviceIdRef.current,deviceName:deviceNameRef.current,
           price: nextSalePrice,
           purchasePrice: nextPurchasePrice,
           source: "edit",
@@ -1663,20 +1654,7 @@ export default function App() {
     recordTombstone("notes", Array.from(noteIdsToRemove));
     markDataDirty();
 
-    const dbTasks: Promise<void>[] = [];
-    for (const p of updatedProductsMap.values()) {
-      dbTasks.push(putProduct(p));
-    }
-    for (const p of createdProducts) {
-      dbTasks.push(putProduct(p));
-    }
-    for (const m of createdMovements) {
-      dbTasks.push(putMovement(m));
-    }
-    for (const noteId of noteIdsToRemove) {
-      dbTasks.push(removeShoppingNote(noteId));
-    }
-    await Promise.all(dbTasks);
+    await persist({products:[...updatedProductsMap.values(),...createdProducts],movements:createdMovements,removeNotes:[...noteIdsToRemove]});
 
     const totalCommitted = updatedProductsMap.size + createdProducts.length;
     showToast({
@@ -1684,35 +1662,24 @@ export default function App() {
     });
   }
 
-  async function handleResetAll() {
-    const saved = await replaceAllData([], [], []);
-    productsRef.current = saved.products;
-    movementsRef.current = saved.movements;
-    shoppingNotesRef.current = saved.shoppingNotes;
-    setProducts(saved.products);
-    setMovements(saved.movements);
-    setShoppingNotes(saved.shoppingNotes);
-    setSearch("");
-    setResetModalOpen(false);
-    setMinusMode(false);
+  async function resetCatalog(demo: boolean) {
+    if (!window.confirm("Удалить текущие товары, историю и список покупок на всех подключённых устройствах после синхронизации?")) return;
+    const removeProducts = productsRef.current.map(p=>p.id);
+    const removeMovements = movementsRef.current.map(m=>m.id);
+    const removeNotes = shoppingNotesRef.current.map(n=>n.id);
+    recordTombstone("products",removeProducts);
+    recordTombstone("movements",removeMovements);
+    recordTombstone("notes",removeNotes);
+    const rows = demo ? getSeedProducts().map(p=>({...p,id:generateId()})) : [];
+    productsRef.current=rows; movementsRef.current=[]; shoppingNotesRef.current=[];
+    setProducts(rows); setMovements([]); setShoppingNotes([]);
+    setSearch(""); setResetModalOpen(false); setMinusMode(false);
     markDataDirty();
-    showToast({ message: "Все товары и история очищены." });
+    await persist({products:rows,removeProducts,removeMovements,removeNotes});
+    showToast({message:demo?"Загружен пример товаров.":"Все товары и история очищены."});
   }
-
-  async function handleResetDemo() {
-    const data = await resetToSeedData();
-    productsRef.current = data.products;
-    movementsRef.current = data.movements;
-    shoppingNotesRef.current = data.shoppingNotes;
-    setProducts(data.products);
-    setMovements(data.movements);
-    setShoppingNotes(data.shoppingNotes);
-    setSearch("");
-    setResetModalOpen(false);
-    setMinusMode(false);
-    markDataDirty();
-    showToast({ message: "Загружен пример товаров." });
-  }
+  const handleResetAll = () => resetCatalog(false);
+  const handleResetDemo = () => resetCatalog(true);
 
   async function handleClearManualShoppingNotes() {
     const ids = shoppingNotesRef.current.map((n) => n.id);
@@ -1724,13 +1691,20 @@ export default function App() {
     setShoppingNotes([]);
     recordTombstone("notes", ids);
     markDataDirty();
-    await Promise.all(ids.map((id) => removeShoppingNote(id)));
+    await persist({removeNotes:ids});
     showToast({ message: "Ручные позиции убраны из списка." });
   }
 
+  if (fatal) return <main role="alert" className="p-6">{fatal}</main>;
+  if (loading) return <main className="p-6">Открываем лавку…</main>;
   return (
     <div className="min-h-screen bg-[#F4F7F8] dark:bg-[#0E1317] text-[#0E1E24] dark:text-[#EDF2F4] flex flex-col">
-      {/* Seamless airy header matching mockup */}
+      {legacyWarning && <div role="alert" className="bg-amber-100 text-amber-950 p-3">
+        Старая версия сохраняла только 1 500 операций. Сверьте остатки с исходным устройством перед продажами.
+      </div>}
+      {products.some(p=>p.deficit) && <div role="alert" className="bg-red-100 text-red-900 p-3">
+        Продано сверх остатка. Проверьте склад. {products.filter(p=>p.deficit).map(p=>p.name+" −"+formatNumber(p.deficit!)).join(", ")}
+      </div>}
       <header
         className={`sticky top-0 z-30 backdrop-blur-md transition-colors ${
           view === "sale" && selectMode
@@ -2108,7 +2082,7 @@ export default function App() {
         {view === "stats" && (
           <StatsView
             products={products}
-            movements={movements}
+            movements={movements.filter(m=>!m.adjustment)}
             onUndoMovement={(m) => void handleUndoMovement(m)}
           />
         )}
@@ -2116,7 +2090,7 @@ export default function App() {
         {view === "shopping" && (
           <ShoppingListView
             products={products}
-            movements={movements}
+            movements={movements.filter(m=>!m.adjustment)}
             shoppingNotes={shoppingNotes}
             focusProductId={shoppingFocusProductId}
             onFocusHandled={() => setShoppingFocusProductId(null)}

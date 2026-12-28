@@ -22,6 +22,7 @@ export interface SyncProductMeta {
   /** Fast hash + length of imageDataUrl so devices fetch photos only once on change. */
   imageHash?: string;
   quantity: number;
+  deficit?: number;
   maxQuantity: number;
   salePrice: number;
   purchasePrice: number;
@@ -30,6 +31,7 @@ export interface SyncProductMeta {
 
 export interface DeviceSyncPayload {
   version: 1;
+  completeJournal?: boolean;
   deviceId: string;
   deviceName: string;
   updatedAt: string;
@@ -102,13 +104,23 @@ export function loadTombstones(): SyncTombstoneMap {
   }
 }
 
-const MAX_TOMBSTONES = 500;
+// Old offline clients may return at any time. Keep deletion IDs until explicit compaction.
+function pruneTombstones(map: Record<string, string>) { return map; }
 
-function pruneTombstones(map: Record<string, string>): Record<string, string> {
-  const entries = Object.entries(map);
-  if (entries.length <= MAX_TOMBSTONES) return map;
-  entries.sort((a, b) => b[1].localeCompare(a[1]));
-  return Object.fromEntries(entries.slice(0, MAX_TOMBSTONES));
+export function stockBalance(p: {quantity: number; deficit?: number}) {
+  return roundQty(p.quantity - (p.deficit || 0));
+}
+
+export function stockFields(balance: number) {
+  return { quantity: Math.max(0, roundQty(balance)), deficit: Math.max(0, -roundQty(balance)) };
+}
+
+function totals(rows: StockMovement[]) {
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    map.set(row.productId, roundQty((map.get(row.productId) ?? 0) + row.delta));
+  }
+  return map;
 }
 
 export function saveTombstones(next: SyncTombstoneMap): SyncTombstoneMap {
@@ -153,9 +165,10 @@ export function toSyncProductMeta(product: Product): SyncProductMeta {
     id: product.id,
     name: product.name,
     aiDescription: product.aiDescription,
-    imageRef: isStatic ? product.imageDataUrl : undefined,
-    imageHash: !isStatic && product.imageDataUrl ? computePhotoHash(product.imageDataUrl) : undefined,
+    imageRef: !product.pendingPhotoHash && isStatic ? product.imageDataUrl : undefined,
+    imageHash: product.pendingPhotoHash || (!isStatic && product.imageDataUrl ? computePhotoHash(product.imageDataUrl) : undefined),
     quantity: product.quantity,
+    deficit: product.deficit,
     maxQuantity: getMaxQuantity(product),
     salePrice: product.salePrice,
     purchasePrice: product.purchasePrice,
@@ -171,13 +184,10 @@ export function buildDeviceSyncPayload(input: {
   shoppingNotes: ShoppingNote[];
   tombstones: SyncTombstoneMap;
 }): DeviceSyncPayload {
-  // Keep recent 1500 movements so delta JSON stays compact & fast over mobile networks.
-  const recentMovements = [...input.movements]
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 1500);
+  const recentMovements = input.movements;
 
   return {
-    version: 1,
+    version: 1, completeJournal: true,
     deviceId: input.deviceId,
     deviceName: input.deviceName,
     updatedAt: new Date().toISOString(),
@@ -262,21 +272,36 @@ export function mergeSyncState(input: {
     input.localNotes.map((n) => [n.id, { ...n }])
   );
 
-  const newlyAddedProductIds = new Set<string>();
-  const missingPhotosMap = new Map<string, string>(); // productId -> hash
-
-  // 1. Track newly deleted movements that we previously had locally so we can reverse their qty delta.
-  for (const [mId, movement] of Array.from(movementMap.entries())) {
-    if (mergedMovementDeletes[mId]) {
-      movementMap.delete(mId);
-      const product = productMap.get(movement.productId);
-      if (product && !mergedProductDeletes[product.id]) {
-        product.quantity = roundQty(Math.max(0, product.quantity - movement.delta));
-        product.maxQuantity = Math.max(getMaxQuantity(product), product.quantity);
-      }
+  const missingPhotosMap = new Map<string, string>();
+  const opening = new Map<string, number>();
+  const capture = (items: SyncProductMeta[] | Product[], rows: StockMovement[]) => {
+    const sums = totals(rows);
+    for (const p of items) {
+      opening.set(p.id, roundQty(stockBalance(p) - (sums.get(p.id) ?? 0)));
+    }
+  };
+  // Recover each original balance from the SAME snapshot as its journal.
+  // Prefer the newest snapshot for legacy manual corrections.
+  const snapshots = [
+    ...input.remotePayloads.map(p => ({products:p.products, movements:p.movements})),
+    {products:input.localProducts, movements:input.localMovements}
+  ];
+  const latest = new Map<string, string>();
+  for (const snapshot of snapshots) {
+    capture(snapshot.products.filter(p => {
+      if (latest.has(p.id) && latest.get(p.id)! >= p.updatedAt) return false;
+      latest.set(p.id, p.updatedAt);
+      return true;
+    }), snapshot.movements);
+  }
+  for (const id of movementMap.keys()) {
+    if (mergedMovementDeletes[id]) {
+      movementMap.delete(id);
       changed = true;
     }
   }
+  if (JSON.stringify([mergedProductDeletes,mergedNoteDeletes,mergedMovementDeletes]) !==
+      JSON.stringify([input.localTombstones.products,input.localTombstones.notes,input.localTombstones.movements])) changed = true;
 
   // 2. Apply remote product metadata (LWW by updatedAt) & discover brand-new products.
   const remoteProductsById = new Map<string, SyncProductMeta>();
@@ -284,7 +309,7 @@ export function mergeSyncState(input: {
     for (const meta of remote.products || []) {
       if (!meta?.id) continue;
       const deletedAt = mergedProductDeletes[meta.id];
-      if (deletedAt && deletedAt >= (meta.updatedAt || "")) continue;
+      if (deletedAt) continue;
       const prev = remoteProductsById.get(meta.id);
       if (!prev || (meta.updatedAt || "") > (prev.updatedAt || "")) {
         remoteProductsById.set(meta.id, meta);
@@ -295,12 +320,13 @@ export function mergeSyncState(input: {
   for (const [pId, meta] of remoteProductsById.entries()) {
     const local = productMap.get(pId);
     if (!local) {
-      newlyAddedProductIds.add(pId);
+
       const created: Product = {
         id: meta.id,
         name: meta.name || "",
         aiDescription: meta.aiDescription || "",
         imageDataUrl: meta.imageRef || "",
+        pendingPhotoHash:meta.imageHash,
         quantity: Number.isFinite(meta.quantity) ? Math.max(0, meta.quantity) : 0,
         maxQuantity: Number.isFinite(meta.maxQuantity) ? Math.max(0, meta.maxQuantity) : Math.max(0, meta.quantity || 0),
         salePrice: Number.isFinite(meta.salePrice) ? meta.salePrice : 0,
@@ -312,6 +338,8 @@ export function mergeSyncState(input: {
         missingPhotosMap.set(pId, meta.imageHash);
       }
       changed = true;
+    } else if (meta.updatedAt === local.updatedAt && meta.imageHash && !local.imageDataUrl) {
+      missingPhotosMap.set(pId,meta.imageHash);
     } else if ((meta.updatedAt || "") > (local.updatedAt || "")) {
       const localHash = computePhotoHash(local.imageDataUrl);
       const needsRemotePhoto = Boolean(meta.imageHash && meta.imageHash !== localHash);
@@ -326,6 +354,7 @@ export function mergeSyncState(input: {
         name: meta.name ?? local.name,
         aiDescription: meta.aiDescription ?? local.aiDescription,
         imageDataUrl: nextImage,
+        pendingPhotoHash:needsRemotePhoto ? meta.imageHash : undefined,
         salePrice: Number.isFinite(meta.salePrice) ? meta.salePrice : local.salePrice,
         purchasePrice: Number.isFinite(meta.purchasePrice)
           ? meta.purchasePrice
@@ -340,10 +369,10 @@ export function mergeSyncState(input: {
     }
   }
 
-  // 3. Apply product deletions where tombstone is newer than product.updatedAt.
+  // IDs are never reused. Deletion wins over stale offline edits.
   for (const [pId, deletedAt] of Object.entries(mergedProductDeletes)) {
     const existing = productMap.get(pId);
-    if (existing && deletedAt >= (existing.updatedAt || "")) {
+    if (existing && deletedAt) {
       productMap.delete(pId);
       missingPhotosMap.delete(pId);
       changed = true;
@@ -358,15 +387,14 @@ export function mergeSyncState(input: {
       changed = true;
       newRemoteMovementsCount += 1;
 
-      if (!newlyAddedProductIds.has(m.productId)) {
-        const product = productMap.get(m.productId);
-        if (product) {
-          const nextQty = roundQty(Math.max(0, product.quantity + m.delta));
-          product.quantity = nextQty;
-          product.maxQuantity = Math.max(getMaxQuantity(product), nextQty);
-        }
-      }
     }
+  }
+  const sums = totals(Array.from(movementMap.values()));
+  for (const p of productMap.values()) {
+    const balance = roundQty((opening.get(p.id) ?? 0) + (sums.get(p.id) ?? 0));
+    if (balance !== stockBalance(p)) changed = true;
+    Object.assign(p, stockFields(balance));
+    p.maxQuantity = Math.max(getMaxQuantity(p), p.quantity);
   }
 
   // 5. Merge shopping notes by id (LWW by createdAt) + apply note tombstones.
@@ -374,7 +402,7 @@ export function mergeSyncState(input: {
     for (const note of remote.shoppingNotes || []) {
       if (!note?.id) continue;
       const deletedAt = mergedNoteDeletes[note.id];
-      if (deletedAt && deletedAt >= (note.createdAt || "")) continue;
+      if (deletedAt) continue;
       const existing = noteMap.get(note.id);
       if (!existing) {
         noteMap.set(note.id, { ...note });
@@ -387,12 +415,15 @@ export function mergeSyncState(input: {
   }
   for (const [noteId, deletedAt] of Object.entries(mergedNoteDeletes)) {
     const existing = noteMap.get(noteId);
-    if (existing && deletedAt >= (existing.createdAt || "")) {
+    if (existing && deletedAt) {
       noteMap.delete(noteId);
       changed = true;
     }
   }
 
+  for (const p of productMap.values()) {
+    if (p.pendingPhotoHash) missingPhotosMap.set(p.id,p.pendingPhotoHash);
+  }
   const nextProducts = Array.from(productMap.values()).sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt)
   );
