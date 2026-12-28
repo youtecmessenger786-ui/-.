@@ -330,8 +330,12 @@ export function DriveSyncModal({
 
               <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] p-3 text-xs text-[#4B5563] dark:text-[#C4CAD4]">
                 <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
-                <span>Данные хранятся только в вашем личном Google Drive.</span>
+                <span>Учёт хранится на устройстве. Для синхронизации приложение создаёт и обновляет свои файлы на вашем Google Диске.</span>
               </div>
+              <nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
+              <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
+              <a href="/terms.html" target="_blank" rel="noopener">Пользовательское соглашение</a>
+            </nav>
 
               {isInAppBrowser() && (
                 <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FCD34D] leading-relaxed">

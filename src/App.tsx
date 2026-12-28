@@ -2109,6 +2109,10 @@ export default function App() {
         )}
 
         {view === "help" && <HelpView />}
+        {(view === "sale" || view === "help") && !minusModeOpen && !selectMode && <footer className="px-4 pt-5 pb-4"><nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
+              <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
+              <a href="/terms.html" target="_blank" rel="noopener">Пользовательское соглашение</a>
+            </nav></footer>
       </main>
 
       {/* Bottom floating deep-teal sell/send bar or circular Список button */}
@@ -2368,7 +2372,7 @@ export default function App() {
           aria-label="О приложении"
         >
           <div
-            className="w-full max-w-sm bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-3xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] max-h-[90vh] overflow-y-auto rounded-3xl p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
@@ -2388,10 +2392,14 @@ export default function App() {
               Простой учёт товаров и продаж с фото. Работает прямо на вашем устройстве — в том числе без интернета.
             </p>
             <p className="text-xs text-[#6C7B82] dark:text-[#84959C] leading-relaxed">
-              Общих баз и чужих серверов нет: в разделе <strong>«Подключить устройство»</strong> можно связать несколько телефонов или ПК через один общий Gmail (обмен идёт файлами изменений через ваш личный Google Drive) или сохранить копию в JSON прямо на устройстве.
+              Учёт хранится на устройстве. Для синхронизации используется Google Диск. При распознавании фото и название товара могут передаваться через сервер в Google Gemini.
             </p>
+            <nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
+              <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
+              <a href="/terms.html" target="_blank" rel="noopener">Пользовательское соглашение</a>
+            </nav>
             <p className="text-xs text-[#6C7B82] dark:text-[#84959C] leading-relaxed">
-              При нажатии <strong>«✨»</strong> или отсутствии локального совпадения при поиске по фото используется ИИ (встроенный на устройстве или серверный при наличии интернета) — отправляется только сжатое фото для подсказки названия.
+              Для ручного учёта фото не нужны. Не отправляйте для распознавания документы и личные сведения.
             </p>
             <button
               type="button"
