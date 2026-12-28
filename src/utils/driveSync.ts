@@ -30,6 +30,7 @@ async function driveFetch(
   options: RequestInit = {}
 ): Promise<Response> {
   const res = await fetch(url, {
+    cache: "no-store",
     ...options,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -210,31 +211,22 @@ export async function findDeviceSyncFiles(
   const query = encodeURIComponent(
     `name contains '${prefix}' and trashed = false`
   );
-  const fields = encodeURIComponent("files(id,name,modifiedTime,size)");
-  const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=30`;
-
-  const res = await driveFetch(url, accessToken);
-  if (!res.ok) {
-    throw await parseDriveError(res, "Не удалось получить список устройств с Google Drive");
-  }
-
-  const data = (await res.json()) as {
-    files?: Array<{
-      id: string;
-      name: string;
-      modifiedTime?: string;
-      size?: string;
-    }>;
-  };
-
-  return (data.files || [])
-    .filter((f) => f.name.startsWith(prefix) && f.name.endsWith(".json"))
-    .map((f) => ({
-      fileId: f.id,
-      name: f.name,
-      modifiedTime: f.modifiedTime || "",
-      sizeBytes: Number(f.size) || 0,
-    }));
+  const fields = encodeURIComponent("nextPageToken,files(id,name,modifiedTime,size)");
+  const files:DriveBackupMeta[]=[];
+  let cursor = "";
+  do {
+    const url = "https://www.googleapis.com/drive/v3/files?q="+query+"&fields="+fields+
+      "&orderBy=modifiedTime%20desc&pageSize=100"+(cursor?"&pageToken="+encodeURIComponent(cursor):"");
+    const res = await driveFetch(url,accessToken);
+    if (!res.ok) throw await parseDriveError(res,"Не удалось получить список устройств");
+    const data = await res.json();
+    for (const f of data.files ?? []) {
+      if (f.name.startsWith(prefix) && f.name.endsWith(".json"))
+        files.push({fileId:f.id,name:f.name,modifiedTime:f.modifiedTime||"",sizeBytes:Number(f.size)||0});
+    }
+    cursor=data.nextPageToken||"";
+  } while(cursor);
+  return files;
 }
 
 export async function uploadDriveJsonFile(
@@ -314,7 +306,7 @@ export async function findDriveFileByName(
   const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&pageSize=1`;
 
   const res = await driveFetch(url, accessToken);
-  if (!res.ok) return null;
+  if (!res.ok) throw await parseDriveError(res,"Ошибка поиска файла");
   const data = (await res.json()) as {
     files?: Array<{ id: string; name: string; modifiedTime?: string; size?: string }>;
   };

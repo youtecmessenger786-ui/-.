@@ -93,7 +93,7 @@ async function runWriteTx(
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction error"));
       tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
-      action(tx);
+      try { action(tx); } catch (error) { tx.abort(); reject(error); }
     });
   } catch (err) {
     notifyDbError(err);
@@ -191,6 +191,7 @@ function normalizeProduct(raw: Product & { minStock?: number }): Product {
     aiDescription: raw.aiDescription || "",
     imageDataUrl: raw.imageDataUrl || "",
     quantity: qty,
+    deficit: Math.max(0, raw.deficit || 0),
     maxQuantity,
     salePrice: Number.isFinite(raw.salePrice) ? raw.salePrice : 0,
     purchasePrice: Number.isFinite(raw.purchasePrice) ? raw.purchasePrice : 0,
@@ -253,68 +254,45 @@ export async function loadAllData(): Promise<{
   return { products, movements, shoppingNotes };
 }
 
-export async function putProduct(product: Product): Promise<void> {
-  await runWriteTx(STORE_PRODUCTS, (tx) => {
-    tx.objectStore(STORE_PRODUCTS).put(product);
+type Deletes = import("./multiDeviceSync").SyncTombstoneMap;
+export interface Batch {
+  products?: Product[];
+  movements?: StockMovement[];
+  notes?: ShoppingNote[];
+  removeProducts?: string[];
+  removeMovements?: string[];
+  removeNotes?: string[];
+}
+
+export async function readDeletes(): Promise<Deletes | undefined> {
+  const db = await getDatabase();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE_META).objectStore(STORE_META).get("deletes");
+    req.onsuccess = () => resolve(req.result?.value);
+    req.onerror = () => reject(req.error);
   });
 }
 
-export async function removeProduct(productId: string): Promise<void> {
-  await runWriteTx(STORE_PRODUCTS, (tx) => {
-    tx.objectStore(STORE_PRODUCTS).delete(productId);
+export async function commitBatch(batch: Batch, deletes: Deletes): Promise<void> {
+  await runWriteTx([STORE_PRODUCTS,STORE_MOVEMENTS,STORE_SHOPPING_NOTES,STORE_META], tx => {
+    const p = tx.objectStore(STORE_PRODUCTS);
+    const m = tx.objectStore(STORE_MOVEMENTS);
+    const n = tx.objectStore(STORE_SHOPPING_NOTES);
+    for (const id of batch.removeProducts ?? []) p.delete(id);
+    for (const id of batch.removeMovements ?? []) m.delete(id);
+    for (const id of batch.removeNotes ?? []) n.delete(id);
+    for (const item of batch.products ?? []) p.put(item);
+    for (const item of batch.movements ?? []) m.add(item);
+    for (const item of batch.notes ?? []) n.put(item);
+    tx.objectStore(STORE_META).put({key:"deletes",value:deletes});
   });
-}
-
-export async function putMovement(movement: StockMovement): Promise<void> {
-  await runWriteTx(STORE_MOVEMENTS, (tx) => {
-    tx.objectStore(STORE_MOVEMENTS).put(movement);
-  });
-}
-
-export async function removeMovement(movementId: string): Promise<void> {
-  await runWriteTx(STORE_MOVEMENTS, (tx) => {
-    tx.objectStore(STORE_MOVEMENTS).delete(movementId);
-  });
-}
-
-export async function putShoppingNote(note: ShoppingNote): Promise<void> {
-  await runWriteTx(STORE_SHOPPING_NOTES, (tx) => {
-    tx.objectStore(STORE_SHOPPING_NOTES).put(note);
-  });
-}
-
-export async function removeShoppingNote(noteId: string): Promise<void> {
-  await runWriteTx(STORE_SHOPPING_NOTES, (tx) => {
-    tx.objectStore(STORE_SHOPPING_NOTES).delete(noteId);
-  });
-}
-
-export async function resetToSeedData(): Promise<{
-  products: Product[];
-  movements: StockMovement[];
-  shoppingNotes: ShoppingNote[];
-}> {
-  const seeds = getSeedProducts();
-  await runWriteTx(
-    [STORE_PRODUCTS, STORE_MOVEMENTS, STORE_SHOPPING_NOTES, STORE_META],
-    (tx) => {
-      tx.objectStore(STORE_PRODUCTS).clear();
-      tx.objectStore(STORE_MOVEMENTS).clear();
-      tx.objectStore(STORE_SHOPPING_NOTES).clear();
-      const pStore = tx.objectStore(STORE_PRODUCTS);
-      for (const item of seeds) {
-        pStore.put(item);
-      }
-      tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
-    }
-  );
-  return { products: seeds, movements: [], shoppingNotes: [] };
 }
 
 export async function replaceAllData(
   rawProducts: Product[],
   rawMovements: StockMovement[],
-  rawShoppingNotes: ShoppingNote[] = []
+  rawShoppingNotes: ShoppingNote[] = [],
+  syncDeletes?: Deletes
 ): Promise<{
   products: Product[];
   movements: StockMovement[];
@@ -333,6 +311,7 @@ export async function replaceAllData(
       const pStore = tx.objectStore(STORE_PRODUCTS);
       const mStore = tx.objectStore(STORE_MOVEMENTS);
       const nStore = tx.objectStore(STORE_SHOPPING_NOTES);
+      if (syncDeletes) tx.objectStore(STORE_META).put({key:"deletes",value:syncDeletes});
       pStore.clear();
       mStore.clear();
       nStore.clear();

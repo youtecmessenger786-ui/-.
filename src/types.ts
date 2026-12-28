@@ -6,6 +6,7 @@ export interface Product {
   aiDescription: string;
   imageDataUrl: string;
   quantity: number;
+  deficit?: number;
   maxQuantity: number;
   salePrice: number;
   purchasePrice: number;
@@ -21,6 +22,9 @@ export interface StockMovement {
   price: number;
   purchasePrice?: number;
   prevMaxQuantity?: number;
+  deviceId?: string;
+  deviceName?: string;
+  adjustment?: boolean;
   source: "tap" | "edit" | "checker";
   createdAt: string;
 }
