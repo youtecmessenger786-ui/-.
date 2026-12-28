@@ -7,6 +7,7 @@ export interface Product {
   imageDataUrl: string;
   quantity: number;
   deficit?: number;
+  pendingPhotoHash?: string;
   maxQuantity: number;
   salePrice: number;
   purchasePrice: number;

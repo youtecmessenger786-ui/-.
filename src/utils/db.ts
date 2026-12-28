@@ -192,6 +192,7 @@ function normalizeProduct(raw: Product & { minStock?: number }): Product {
     imageDataUrl: raw.imageDataUrl || "",
     quantity: qty,
     deficit: Math.max(0, raw.deficit || 0),
+    pendingPhotoHash:raw.pendingPhotoHash,
     maxQuantity,
     salePrice: Number.isFinite(raw.salePrice) ? raw.salePrice : 0,
     purchasePrice: Number.isFinite(raw.purchasePrice) ? raw.purchasePrice : 0,

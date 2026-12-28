@@ -165,8 +165,8 @@ export function toSyncProductMeta(product: Product): SyncProductMeta {
     id: product.id,
     name: product.name,
     aiDescription: product.aiDescription,
-    imageRef: isStatic ? product.imageDataUrl : undefined,
-    imageHash: !isStatic && product.imageDataUrl ? computePhotoHash(product.imageDataUrl) : undefined,
+    imageRef: !product.pendingPhotoHash && isStatic ? product.imageDataUrl : undefined,
+    imageHash: product.pendingPhotoHash || (!isStatic && product.imageDataUrl ? computePhotoHash(product.imageDataUrl) : undefined),
     quantity: product.quantity,
     deficit: product.deficit,
     maxQuantity: getMaxQuantity(product),
@@ -326,6 +326,7 @@ export function mergeSyncState(input: {
         name: meta.name || "",
         aiDescription: meta.aiDescription || "",
         imageDataUrl: meta.imageRef || "",
+        pendingPhotoHash:meta.imageHash,
         quantity: Number.isFinite(meta.quantity) ? Math.max(0, meta.quantity) : 0,
         maxQuantity: Number.isFinite(meta.maxQuantity) ? Math.max(0, meta.maxQuantity) : Math.max(0, meta.quantity || 0),
         salePrice: Number.isFinite(meta.salePrice) ? meta.salePrice : 0,
@@ -353,6 +354,7 @@ export function mergeSyncState(input: {
         name: meta.name ?? local.name,
         aiDescription: meta.aiDescription ?? local.aiDescription,
         imageDataUrl: nextImage,
+        pendingPhotoHash:needsRemotePhoto ? meta.imageHash : undefined,
         salePrice: Number.isFinite(meta.salePrice) ? meta.salePrice : local.salePrice,
         purchasePrice: Number.isFinite(meta.purchasePrice)
           ? meta.purchasePrice
@@ -419,6 +421,9 @@ export function mergeSyncState(input: {
     }
   }
 
+  for (const p of productMap.values()) {
+    if (p.pendingPhotoHash) missingPhotosMap.set(p.id,p.pendingPhotoHash);
+  }
   const nextProducts = Array.from(productMap.values()).sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt)
   );

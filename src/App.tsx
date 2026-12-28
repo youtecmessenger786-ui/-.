@@ -82,7 +82,7 @@ import {
   stockBalance, stockFields,
 } from "./utils/multiDeviceSync";
 
-import {readDevice,saveDevice} from "./utils/checkpoint";
+import {readDevice,saveDevice,orphanBackups,recoverLegacy} from "./utils/checkpoint";
 
 interface ToastState {
   message: string;
@@ -187,6 +187,7 @@ export default function App() {
   const shoppingNotesRef = useRef<ShoppingNote[]>(shoppingNotes);
   const pendingWrite = useRef<Promise<void>>(Promise.resolve());
   const failed = useRef(false);
+  const [legacyWarning, setLegacyWarning] = useState(false);
   const [fatal, setFatal] = useState("");
   function persist(batch: Batch) {
     const deletes = tombstonesRef.current;
@@ -354,14 +355,12 @@ export default function App() {
         const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
         const syncFiles = await findDeviceSyncFiles(token, DEVICE_SYNC_PREFIX);
         assertSession();
-        if (!syncFiles.length && (pendingInviteSyncRef.current || !localDirtyRef.current)) {
+        if (mode === "full" || pendingInviteSyncRef.current || !syncFiles.length) {
           const backups = await findDeviceSyncFiles(token,"dnevnik_backup_");
-          const newest = new Set<string>();
-          for (const copy of backups) {
-            const device = copy.name.split("_")[2];
-            if (newest.has(device)) continue;
-            newest.add(device);
-            syncFiles.push(copy);
+          const fallback = orphanBackups(syncFiles,backups);
+          if (fallback.length) {
+            syncFiles.push(...fallback);
+            showToastRef.current({message:"Для части устройств найдены только резервные копии. Проверьте последние продажи."});
           }
         }
         const ownFileMeta = syncFiles.find((f) => f.name === ownFileName) || null;
@@ -395,7 +394,7 @@ export default function App() {
         // Quiet fast-path: nothing changed locally and no peer file changed on Google Drive!
         if (
           mode === "poll" &&
-          changedOtherFiles.length === 0 &&
+          changedOtherFiles.length === 0 && !productsRef.current.some(p=>p.pendingPhotoHash) &&
           !hasLocalChangesToPush &&
           !isInviteJoin
         ) {
@@ -449,23 +448,14 @@ export default function App() {
         );
         if (remotePayloads.length !== changedOtherFiles.length ||
             remotePayloads.some(p=>p.version !== 1 || !Array.isArray(p.movements) ||
+              p.products.some(item=>!item.id || !Number.isFinite(item.quantity) || typeof item.updatedAt!=="string") ||
               !Array.isArray(p.shoppingNotes) || p.movements.some(m=>!m.id || !Number.isFinite(m.delta)))) {
           throw new Error("Повреждён файл устройства");
         }
         await pendingWrite.current;
         assertSession();
-        // v1 silently truncated journals at 1500. Never treat a partial journal
-        // as a complete opening balance when other devices have older rows.
-        for (const row of remotePayloads) {
-          if (row.completeJournal || row.movements.length !== 1500) continue;
-          const ids = new Set(row.movements.map(m=>m.id));
-          const oldest = row.movements.reduce((s,m)=>m.createdAt < s ? m.createdAt : s,row.movements[0].createdAt);
-          const extra = [...movementsRef.current,...remotePayloads.flatMap(p=>p.movements)]
-            .filter(m=>!ids.has(m.id) && m.createdAt <= oldest && !row.deletedMovements?.[m.id]);
-          if (extra.length) {
-            // Older rows already contributed to the legacy balance. Preserve them as history.
-            row.movements = [...row.movements,...new Map(extra.map(m=>[m.id,m])).values()];
-          }
+        if (recoverLegacy(remotePayloads,movementsRef.current)) {
+          setLegacyWarning(true);
         }
         const readVersion = dataVersionRef.current;
         let joining = false;
@@ -514,7 +504,7 @@ export default function App() {
 
         localStorage.setItem("dnevnik_account",account);
         // Merge changed remote delta payloads into local state without losing simultaneous sales.
-        if (remotePayloads.length > 0) {
+        if (remotePayloads.length > 0 || workingProducts.some(p=>p.pendingPhotoHash)) {
           const merged = mergeSyncState({
             localProducts: workingProducts,
             localMovements: workingMovements,
@@ -544,14 +534,17 @@ export default function App() {
                   if (text && text.startsWith("data:image/") && computePhotoHash(text) === hash) {
                     fetchedByProductId.set(productId, text);
                     uploadedPhotoHashesRef.current.add(`${productId}:${hash}`);
-                  } else throw new Error("Ошибка чтения фото");
-                } catch (error) { throw error; }
+                  } else missingPhoto = true;
+                } catch (error) {
+                  if (error instanceof DriveAuthError) throw error;
+                  missingPhoto = true;
+                }
               })
             );
             if (fetchedByProductId.size > 0) {
               workingProducts = workingProducts.map((p) => {
                 const img = fetchedByProductId.get(p.id);
-                return img ? { ...p, imageDataUrl: img } : p;
+                return img ? { ...p, imageDataUrl: img, pendingPhotoHash:undefined } : p;
               });
               shouldPersist = true;
               didAnyDataChange = true;
@@ -604,8 +597,10 @@ export default function App() {
         // Record each peer file's server modifiedTime ONLY after successful merge + persist.
         for (const [fileId, modifiedTime] of downloadedMetaByFileId.entries()) {
           if (!missingPhoto) peerModifiedTimesRef.current.set(fileId, modifiedTime);
+          else peerModifiedTimesRef.current.delete(fileId);
         }
 
+        if (missingPhoto) setDriveSynced(false);
         if (missingPhoto) showToastRef.current({message:"Не все фотографии доступны. Учёт сохранён."});
         const nowIso = new Date().toISOString();
         const shouldUploadOwn =
@@ -1241,6 +1236,7 @@ export default function App() {
       ...prev,
       name: nextName,
       imageDataUrl: nextImage,
+      pendingPhotoHash: nextImage === prev.imageDataUrl ? prev.pendingPhotoHash : undefined,
       quantity: nextQty, deficit: patch.quantity === undefined ? prev.deficit : 0,
       maxQuantity: Math.max(getMaxQuantity(prev), nextQty),
       updatedAt: new Date().toISOString(),
@@ -1569,6 +1565,7 @@ export default function App() {
         ...current,
         name: product.name || current.name,
         imageDataUrl: product.imageDataUrl ?? current.imageDataUrl,
+        pendingPhotoHash: product.imageDataUrl && product.imageDataUrl !== current.imageDataUrl ? undefined : current.pendingPhotoHash,
         ...stockFields(stockBalance(current)+safeQty),
         maxQuantity: Math.max(prevMax, nextQty),
         purchasePrice: nextPurchasePrice,
@@ -1702,6 +1699,9 @@ export default function App() {
   if (loading) return <main className="p-6">Открываем лавку…</main>;
   return (
     <div className="min-h-screen bg-[#F4F7F8] dark:bg-[#0E1317] text-[#0E1E24] dark:text-[#EDF2F4] flex flex-col">
+      {legacyWarning && <div role="alert" className="bg-amber-100 text-amber-950 p-3">
+        Старая версия сохраняла только 1 500 операций. Сверьте остатки с исходным устройством перед продажами.
+      </div>}
       {products.some(p=>p.deficit) && <div role="alert" className="bg-red-100 text-red-900 p-3">
         Продано сверх остатка. Проверьте склад. {products.filter(p=>p.deficit).map(p=>p.name+" −"+formatNumber(p.deficit!)).join(", ")}
       </div>}

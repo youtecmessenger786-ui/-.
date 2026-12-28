@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {buildDeviceSyncPayload,mergeSyncState,stockBalance,stockFields} from "../src/utils/multiDeviceSync";
-import {makeHead,expand,readDevice,saveDevice} from "../src/utils/checkpoint";
+import {makeHead,expand,readDevice,saveDevice,recoverLegacy,orphanBackups} from "../src/utils/checkpoint";
 import type {Product,StockMovement} from "../src/types";
 
 const empty = {products:{},notes:{},movements:{}};
@@ -86,6 +86,20 @@ test("Drive: сбой отправки не разрушает предыдущ�
     assert.equal(result.products[0].quantity,3);
     assert.equal(files.size,2);
   } finally { globalThis.fetch=original; }
+});
+test("Потеря файла одного телефона: выбирается только его последняя копия",()=>{
+  const file=(name:string,modifiedTime:string)=>({name,modifiedTime,fileId:name,sizeBytes:1});
+  const newest=file("dnevnik_backup_b_2.json","2");
+  assert.deepEqual(orphanBackups([file("dnevnik_sync_a.json","3")],
+    [file("dnevnik_backup_a_1.json","1"),file("dnevnik_backup_b_1.json","1"),newest]),[newest]);
+});
+test("Старая урезанная история не списывается второй раз",()=>{
+  const old={...a.movements[0],id:"old",createdAt:"0",delta:-2};
+  const rows=Array.from({length:1500},(_,i)=>({...a.movements[0],id:String(i),delta:-1}));
+  const legacy={...a,completeJournal:undefined,movements:rows};
+  assert.equal(recoverLegacy([legacy],[old]),true);
+  assert.equal(merge([legacy],[],[old]).products[0].quantity,7);
+  assert.equal(legacy.movements.length,1501);
 });
 test("Дробное количество",()=>{
   assert.equal(merge([state("a",-0.1),state("b",-0.2)]).products[0].quantity,9.7);

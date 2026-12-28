@@ -1,5 +1,30 @@
 import type { DeviceSyncPayload as State } from "./multiDeviceSync";
-import { downloadDriveJsonFile, uploadDriveJsonFile } from "./driveSync";
+import { type DriveBackupMeta, downloadDriveJsonFile, uploadDriveJsonFile } from "./driveSync";
+
+export function orphanBackups(active: DriveBackupMeta[], backups: DriveBackupMeta[]) {
+  const seen = new Set(active.map(file=>file.name.slice("dnevnik_sync_".length,-5)));
+  return [...backups].sort((a,b)=>b.modifiedTime.localeCompare(a.modifiedTime)).filter(file=>{
+    const match = /^dnevnik_backup_([a-zA-Z0-9-]+)_/.exec(file.name);
+    if (!match || seen.has(match[1])) return false;
+    seen.add(match[1]);
+    return true;
+  });
+}
+
+export function recoverLegacy(rows:State[],local:State["movements"]) {
+  const history = [...local,...rows.flatMap(p=>p.movements)];
+  let truncated = false;
+  for (const row of rows) {
+    if (row.completeJournal || row.movements.length !== 1500) continue;
+    truncated = true;
+    const ids = new Set(row.movements.map(m=>m.id));
+    const oldest = row.movements.reduce((s,m)=>m.createdAt < s ? m.createdAt : s,row.movements[0].createdAt);
+    const extra = history.filter(m=>!ids.has(m.id) && m.createdAt <= oldest && !row.deletedMovements?.[m.id]);
+    // Legacy clients retained the balance but dropped the oldest journal entries.
+    if (extra.length) row.movements = [...row.movements,...new Map(extra.map(m=>[m.id,m])).values()];
+  }
+  return truncated;
+}
 
 type Item = {id:string};
 type Diff<T> = {put:T[]; remove:string[]};
@@ -56,6 +81,8 @@ export async function readDevice(token:string,id:string) {
   const head = await downloadDriveJsonFile<Head|State>(token,id);
   if (head.version===1) return head;
   if (head.version!==2 || !head.base) throw new Error("Неизвестная версия");
+  if (!head.deviceId || !head.products || !head.movements || !head.shoppingNotes)
+    throw new Error("Неполный файл изменений");
   const base = bases.get(head.base) ?? await downloadDriveJsonFile<State>(token,head.base);
   const result = expand(base,head);
   remember(head.base,base);
