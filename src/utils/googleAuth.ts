@@ -1,3 +1,4 @@
+import {rememberShop} from "./lastShop";
 import { initializeApp, getApps } from "firebase/app";
 import {
   getAuth,
@@ -125,16 +126,18 @@ function setMemoryToken(token: string, email?: string | null) {
   saveStoredToken(token, expiresAt, email);
 }
 
-function persistDriveSessionIntent(email: string | null | undefined) {
+async function persistDriveSessionIntent(email: string | null | undefined) {
   if (!identity(email)) throw new Error("Google не вернул адрес аккаунта.");
   clearCachedAccessToken();
   localStorage.setItem(DRIVE_EMAIL_KEY, identity(email));
   localStorage.setItem(DRIVE_ENABLED_KEY, "1");
+  await rememberShop(identity(email));
+  void navigator.storage?.persist?.().catch(()=>false);
 }
 
 function clearDriveSessionIntent() {
   try {
-    localStorage.removeItem(DRIVE_ENABLED_KEY);
+    localStorage.setItem(DRIVE_ENABLED_KEY, "0");
     localStorage.removeItem(DRIVE_EMAIL_KEY);
     localStorage.removeItem(DRIVE_TOKEN_KEY);
   } catch {
@@ -226,11 +229,11 @@ export function initGoogleAuth(
   // Never open any popup or redirect automatically on page load.
   // Only handle a redirect result that the user themselves initiated earlier.
   getRedirectResult(auth)
-    .then((result) => {
+    .then(async (result) => {
       if (!active || !result) return;
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
-        persistDriveSessionIntent(result.user.email);
+        await persistDriveSessionIntent(result.user.email);
         setMemoryToken(credential.accessToken, result.user.email);
         onAuthSuccess(result.user, credential.accessToken, result.user.email);
       }
@@ -330,7 +333,7 @@ export async function signInWithGoogleDrive(
     if (!credential?.accessToken) {
       throw new Error("Не удалось получить доступ к Google Drive.");
     }
-    persistDriveSessionIntent(result.user.email);
+    await persistDriveSessionIntent(result.user.email);
     setMemoryToken(credential.accessToken, result.user.email);
     return { status: "signed_in", user: result.user, accessToken: credential.accessToken };
   } catch (err) {
@@ -371,6 +374,7 @@ export async function signOutGoogle(): Promise<void> {
   cachedAccessToken = null;
   cachedTokenEmail = null;
   tokenExpiresAt = 0;
+  await rememberShop("");
   clearDriveSessionIntent();
   cachedTokenEmail = null;
   await auth.signOut();

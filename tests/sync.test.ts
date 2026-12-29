@@ -131,3 +131,15 @@ test("Drive недоступен при чужом токене, другой с
   }
   assert.ok(!matchesOwner("","",""));
 });
+
+import {resolveChoice} from "../src/utils/lastShop";
+test("restart restores only the selected shop, even without a Drive token",()=>{
+  const saved = {account:"b@example.com",original:"a@example.com"};
+  assert.deepEqual(resolveChoice(null,null,null,saved),saved);
+  assert.deepEqual(resolveChoice("1",null,null,saved),saved);
+  assert.equal(resolveChoice("1","C@example.com",null,saved).account,"c@example.com");
+});
+test("logout overrides old choice and legacy ownership never signs in a guest",()=>{
+  assert.equal(resolveChoice("0",null,null,{account:"a",original:"a"}).account,"");
+  assert.equal(resolveChoice(null,null,"a").account,"");
+});
