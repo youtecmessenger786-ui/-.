@@ -1,6 +1,7 @@
 import type { Product, ShoppingNote, StockMovement } from "../types";
 
-const DB_NAME = "skladfoto_db_v1";
+import { profile } from "./shopProfile";
+const DB_NAME = profile.database;
 const DB_VERSION = 2;
 const STORE_PRODUCTS = "products";
 const STORE_MOVEMENTS = "movements";
@@ -65,7 +66,21 @@ function getDatabase(): Promise<IDBDatabase> {
         db.close();
         resetDbConnection();
       };
-      resolve(db);
+      // If browser settings were cleared independently, do not expose an
+      // already claimed database as a guest catalog.
+      const tx = db.transaction(STORE_META, "readwrite");
+      const meta = tx.objectStore(STORE_META);
+      const owner = meta.get("shopOwner");
+      owner.onsuccess = () => {
+        if (!owner.result) meta.put({key:"shopOwner",value:profile.account});
+        else if (owner.result.value !== profile.account) tx.abort();
+      };
+      tx.oncomplete = () => resolve(db);
+      tx.onabort = () => {
+        db.close();
+        resetDbConnection();
+        reject(new Error("Не удалось проверить владельца лавки"));
+      };
     };
 
     request.onerror = () => {
@@ -207,15 +222,15 @@ export async function loadAllData(): Promise<{
 }> {
   const db = await getDatabase();
 
-  const seeded = await new Promise<boolean>((resolve) => {
+  const seeded = await new Promise<boolean>((resolve,reject) => {
     const tx = db.transaction(STORE_META, "readonly");
     const req = tx.objectStore(STORE_META).get("seeded_v1");
     req.onsuccess = () => resolve(Boolean(req.result));
-    req.onerror = () => resolve(false);
+    req.onerror = () => reject(req.error);
   });
 
   if (!seeded) {
-    const seeds = getSeedProducts();
+    const seeds = profile.account || localStorage.getItem("dnevnik_account") ? [] : getSeedProducts();
     await runWriteTx([STORE_PRODUCTS, STORE_META], (tx) => {
       const pStore = tx.objectStore(STORE_PRODUCTS);
       for (const item of seeds) {

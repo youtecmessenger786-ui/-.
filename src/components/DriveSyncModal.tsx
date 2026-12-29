@@ -212,13 +212,6 @@ export function DriveSyncModal({
     let redirecting = false;
     setIsSigningIn(true);
     setError(null);
-    if (options.clearPrevious) {
-      setUser(null);
-      setSavedEmail(null);
-      setAccessToken(null);
-      setNeedsReauth(false);
-      onConnectionChangeRef.current?.(false, null, false);
-    }
     try {
       const res = await signInWithGoogleDrive(options);
       if (res.status === "signed_in") {
@@ -247,8 +240,10 @@ export function DriveSyncModal({
     setError(null);
     setNeedsReauth(false);
     try {
+      setIsSigningIn(true);
       await signOutGoogle();
     } finally {
+      setIsSigningIn(false);
       setUser(null);
       setSavedEmail(null);
       setAccessToken(null);
@@ -315,7 +310,7 @@ export function DriveSyncModal({
                     <strong className="text-[#0E1E24] dark:text-[#EDF2F4]">
                       общий Gmail лавки
                     </strong>{" "}
-                    — используйте новый профиль браузера без местных записей. Данные лавки загрузятся из Google Drive.
+                    — откроется отдельная лавка этого аккаунта. Записи без аккаунта останутся на устройстве.
                   </>
                 ) : (
                   <>
@@ -330,7 +325,7 @@ export function DriveSyncModal({
 
               <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] p-3 text-xs text-[#4B5563] dark:text-[#C4CAD4]">
                 <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
-                <span>Учёт хранится на устройстве. Для синхронизации приложение создаёт и обновляет свои файлы на вашем Google Диске.</span>
+                <span>Каждый Gmail открывает свою лавку. Местные записи без аккаунта останутся отдельно и не будут отправлены в Google Диск.</span>
               </div>
               <nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
               <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
@@ -445,6 +440,7 @@ export function DriveSyncModal({
                 </div>
                 <button
                   type="button"
+                  disabled={isSigningIn}
                   onClick={() => void handleSignOut()}
                   className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] dark:text-[#C4CAD4] hover:text-[#111827] dark:hover:text-[#F3F4F6] hover:bg-[#E5E7EB] dark:hover:bg-[#2D323E] inline-flex items-center gap-1.5 shrink-0"
                 >
@@ -453,6 +449,14 @@ export function DriveSyncModal({
                 </button>
               </div>
 
+              <button type="button" disabled={isSigningIn}
+                onClick={() => void handleSignIn({selectAccount:true})}
+                className="w-full text-sm font-semibold text-[#0F766E] dark:text-[#80DCD0] py-2">
+                {isSigningIn ? "Подключение…" : "Выбрать другой Gmail"}
+              </button>
+              <p className="text-xs text-[#53676D] dark:text-[#A6BEC4]">
+                У каждого аккаунта своя лавка. После выхода незагруженные изменения останутся на этом устройстве до следующего входа в тот же Gmail.
+              </p>
               {inviteNoShopFound && (
                 <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2209] border border-[#FDE68A] dark:border-[#78520F] p-3 flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0 mt-0.5" />

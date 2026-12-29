@@ -10,6 +10,8 @@ import {
 } from "firebase/auth";
 import firebaseConfig from "../../firebase-applet-config.json";
 
+import {profile, identity, matchesOwner, savedOwner} from "./shopProfile";
+
 export const DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"];
 
 const DRIVE_ENABLED_KEY = "dnevnik_drive_enabled_v1";
@@ -124,14 +126,10 @@ function setMemoryToken(token: string, email?: string | null) {
 }
 
 function persistDriveSessionIntent(email: string | null | undefined) {
-  try {
-    localStorage.setItem(DRIVE_ENABLED_KEY, "1");
-    if (email && email.trim()) {
-      localStorage.setItem(DRIVE_EMAIL_KEY, email.trim());
-    }
-  } catch {
-    // Ignore storage quota/privacy mode failures.
-  }
+  if (!identity(email)) throw new Error("Google не вернул адрес аккаунта.");
+  clearCachedAccessToken();
+  localStorage.setItem(DRIVE_EMAIL_KEY, identity(email));
+  localStorage.setItem(DRIVE_ENABLED_KEY, "1");
 }
 
 function clearDriveSessionIntent() {
@@ -250,7 +248,7 @@ export function initGoogleAuth(
       const user = auth.currentUser;
       const savedEmail = getSavedDriveEmail() || user?.email || null;
       if (isDriveSessionEnabled() && savedEmail) {
-        onNeedsReconnect?.(user, savedEmail);
+        onNeedsReconnect?.(matchesOwner(profile.account,user?.email) ? user : null, savedEmail);
       }
     });
 
@@ -262,7 +260,7 @@ export function initGoogleAuth(
     if (user && cachedAccessToken && !isAccessTokenExpired()) {
       const targetEmail = (user.email || savedEmail || "").trim().toLowerCase();
       const tokenEmail = (cachedTokenEmail || "").trim().toLowerCase();
-      if (!targetEmail || !tokenEmail || targetEmail === tokenEmail) {
+      if (matchesOwner(profile.account, targetEmail, tokenEmail, savedEmail, user.email) && isDriveSessionEnabled()) {
         onAuthSuccess(user, cachedAccessToken, user.email || savedEmail);
         return;
       }
@@ -272,6 +270,12 @@ export function initGoogleAuth(
       clearStoredToken();
     }
 
+    if (user && isDriveSessionEnabled() && !matchesOwner(profile.account,user.email,savedEmail)) {
+      if (handlingRedirect || isSigningIn) return;
+      clearCachedAccessToken();
+      onNeedsReconnect?.(null, savedEmail);
+      return;
+    }
     if (user && isDriveSessionEnabled()) {
       if (handlingRedirect || isSigningIn) return;
       onNeedsReconnect?.(user, savedEmail || user.email || null);
@@ -281,11 +285,7 @@ export function initGoogleAuth(
     if (handlingRedirect || isSigningIn) return;
 
     if (isDriveSessionEnabled() && savedEmail) {
-      if (cachedAccessToken && !isAccessTokenExpired()) {
-        onAuthSuccess(null, cachedAccessToken, savedEmail);
-      } else {
-        onNeedsReconnect?.(null, savedEmail);
-      }
+      onNeedsReconnect?.(null, savedEmail);
       return;
     }
 
@@ -316,12 +316,7 @@ export interface SignInDriveOptions {
 export async function signInWithGoogleDrive(
   options: SignInDriveOptions = {}
 ): Promise<SignInDriveResult> {
-  if (options.clearPrevious) {
-    // Clear synchronously so popup gesture is preserved on mobile browsers.
-    cachedAccessToken = null;
-    tokenExpiresAt = 0;
-    clearDriveSessionIntent();
-  }
+  // Keep the current partition if the account picker is cancelled.
   const selectAccount = options.selectAccount ?? !options.hintEmail;
   const provider = createGoogleProvider({
     loginHint: selectAccount ? null : options.hintEmail,
@@ -358,6 +353,7 @@ export async function signInWithGoogleDrive(
 }
 
 export function getCachedAccessToken(): string | null {
+  if (!matchesOwner(profile.account, savedOwner(), cachedTokenEmail, auth.currentUser?.email)) return null;
   if (cachedAccessToken && isAccessTokenExpired()) {
     return null;
   }
@@ -376,5 +372,6 @@ export async function signOutGoogle(): Promise<void> {
   cachedTokenEmail = null;
   tokenExpiresAt = 0;
   clearDriveSessionIntent();
+  cachedTokenEmail = null;
   await auth.signOut();
 }

@@ -1,3 +1,4 @@
+import {partition, matchesOwner} from "../src/utils/shopProfile";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {buildDeviceSyncPayload,mergeSyncState,stockBalance,stockFields} from "../src/utils/multiDeviceSync";
@@ -103,4 +104,30 @@ test("Старая урезанная история не списывается
 });
 test("Дробное количество",()=>{
   assert.equal(merge([state("a",-0.1),state("b",-0.2)]).products[0].quantity,9.7);
+});
+
+test("A → B → выход → A: разные базы, очереди и устройства, прежняя база доступна A",()=>{
+  const a="a@example.com", b="b@example.com";
+  for(const legacy of [a,b,""]) {
+    const owners = [a,b,""].map(email=>partition(email,legacy));
+    for(const key of ["database","device","dirty","deletes"] as const)
+      assert.equal(new Set(owners.map(p=>p[key])).size,3);
+    assert.equal(partition(legacy,legacy).database,"skladfoto_db_v1");
+    assert.deepEqual(partition(" A@EXAMPLE.COM ",legacy),owners[0]);
+    const db = new Map([[owners[0].database,["A"]]]);
+    assert.equal(db.has(owners[1].database),false);
+    assert.equal(db.has(owners[2].database),false);
+    db.set(owners[1].database,["B"]);
+    assert.deepEqual(db.get(partition(a,legacy).database),["A"]);
+  }
+});
+test("Drive недоступен при чужом токене, другой сессии или выходе",()=>{
+  const a="a@example.com",b="b@example.com";
+  assert.ok(matchesOwner(a,a,a,a.toUpperCase()));
+  for(const other of [b,null,undefined,""]) {
+    assert.ok(!matchesOwner(a,a,other,a));
+    assert.ok(!matchesOwner(a,other,a,a));
+    assert.ok(!matchesOwner(a,a,a,other));
+  }
+  assert.ok(!matchesOwner("","",""));
 });

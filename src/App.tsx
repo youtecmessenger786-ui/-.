@@ -1,3 +1,4 @@
+import {profile, savedOwner, matchesOwner} from "./utils/shopProfile";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -155,7 +156,7 @@ export default function App() {
   const dataVersionRef = useRef(0);
   const localDirtyRef = useRef<boolean>((() => {
     try {
-      return localStorage.getItem("dnevnik_local_dirty_v1") === "1";
+      return localStorage.getItem(profile.dirty) === "1";
     } catch {
       return false;
     }
@@ -185,6 +186,23 @@ export default function App() {
   const productsRef = useRef<Product[]>(products);
   const movementsRef = useRef<StockMovement[]>(movements);
   const shoppingNotesRef = useRef<ShoppingNote[]>(shoppingNotes);
+  const changingShop = useRef(false);
+  const [switching, setSwitching] = useState(false);
+  function reopenShop() {
+    if (changingShop.current) return;
+    changingShop.current = true;
+    setSwitching(true);
+    setDriveConnected(false);
+    // Let the last local transaction finish before replacing this page.
+    void pendingWrite.current.then(() => window.location.reload(), () => {
+      setFatal("Последняя запись не сохранена. Проверьте свободное место и откройте прежний аккаунт.");
+    });
+  }
+  useEffect(() => {
+    const check = () => { if (savedOwner() !== profile.account) reopenShop(); };
+    window.addEventListener("storage", check);
+    return () => window.removeEventListener("storage", check);
+  }, []);
   const pendingWrite = useRef<Promise<void>>(Promise.resolve());
   const failed = useRef(false);
   const [legacyWarning, setLegacyWarning] = useState(false);
@@ -265,7 +283,7 @@ export default function App() {
     dataVersionRef.current += 1;
     localDirtyRef.current = true;
     try {
-      localStorage.setItem("dnevnik_local_dirty_v1", "1");
+      localStorage.setItem(profile.dirty, "1");
     } catch {
       // ignore storage errors
     }
@@ -301,7 +319,7 @@ export default function App() {
 
   const runAutoSync = useCallback(
     async (mode: "full" | "push" | "poll" = "full") => {
-      if (!driveConnected || loading || failed.current) return;
+      if (!driveConnected || loading || failed.current || changingShop.current) return;
       const token = getCachedAccessToken();
       if (!token) {
         setDriveConnected(false);
@@ -340,16 +358,10 @@ export default function App() {
       let stopRetries = false;
       try {
         const assertSession = () => {
-          if (failed.current || token !== getCachedAccessToken()) throw new Error("Сеанс изменился");
+          if (changingShop.current || failed.current || token !== getCachedAccessToken()) throw new Error("Сеанс изменился");
         };
-        const account = driveEmailRef.current?.trim().toLowerCase();
-        const bound = localStorage.getItem("dnevnik_account");
-        if (!account || (bound && account !== bound)) {
-          setDriveConnected(false);
-          clearCachedAccessToken();
-          window.alert("Войдите в аккаунт Google этой лавки. Для другой лавки нужен отдельный профиль браузера.");
-          return;
-        }
+        const account = profile.account;
+        if (!matchesOwner(account, driveEmailRef.current, savedOwner())) return;
         const ownId = deviceIdRef.current;
         if (ownId === "localdevice") throw new Error("Нет идентификатора устройства");
         const ownFileName = `${DEVICE_SYNC_PREFIX}${ownId}.json`;
@@ -470,25 +482,16 @@ export default function App() {
           && isUntouchedSeedCatalog(workingProducts, workingMovements, workingNotes)
           && (workingProducts.length === 0 || (workingProducts.length === getSeedProducts().length &&
             getSeedProducts().every(seed=>workingProducts.some(p=>p.id===seed.id && p.name===seed.name && p.quantity===seed.quantity && p.imageDataUrl===seed.imageDataUrl))));
-        if (isInviteJoin && bound === account && !virgin) {
+        if (isInviteJoin && !virgin) {
           pendingInviteSyncRef.current = false;
           sessionStorage.removeItem("dnevnik_pending_invite_v1");
           setIsInviteFlow(false);
         }
         let isSeedOnly = virgin;
-        if ((isInviteJoin && bound !== account) || virgin) {
+        if (virgin) {
           const legacy = remotePayloads.length ? null : await findDriveBackup(token);
           if (isInviteJoin && !legacy && !remotePayloads.length) {
             setInviteNoShopFound(true);
-            return;
-          }
-          if (isInviteJoin && !virgin && bound !== account) {
-            pendingInviteSyncRef.current = false;
-            sessionStorage.removeItem("dnevnik_pending_invite_v1");
-            setIsInviteFlow(false);
-            setDriveConnected(false);
-            clearCachedAccessToken();
-            window.alert("На устройстве есть данные. Для подключения без потери записей откройте приглашение в чистом профиле браузера.");
             return;
           }
           if (legacy || remotePayloads.length) {
@@ -502,7 +505,7 @@ export default function App() {
           }
         }
 
-        localStorage.setItem("dnevnik_account",account);
+        assertSession();
         // Merge changed remote delta payloads into local state without losing simultaneous sales.
         if (remotePayloads.length > 0 || workingProducts.some(p=>p.pendingPhotoHash)) {
           const merged = mergeSyncState({
@@ -647,7 +650,7 @@ export default function App() {
           if (!failed.current && dataVersionRef.current === uploadSeq) {
             localDirtyRef.current = false;
             try {
-              localStorage.removeItem("dnevnik_local_dirty_v1");
+              localStorage.removeItem(profile.dirty);
             } catch {
               // ignore storage errors
             }
@@ -677,6 +680,10 @@ export default function App() {
           setDriveSynced(true);
         }
       } catch (err) {
+        if (changingShop.current || token !== getCachedAccessToken()) {
+          stopRetries = true;
+          return;
+        }
         if (err instanceof DriveAuthError) {
           clearCachedAccessToken();
           ownSyncFileIdRef.current = null;
@@ -1696,6 +1703,7 @@ export default function App() {
   }
 
   if (fatal) return <main role="alert" className="p-6">{fatal}</main>;
+  if (switching) return <main className="p-6">Переключаем лавку…</main>;
   if (loading) return <main className="p-6">Открываем лавку…</main>;
   return (
     <div className="min-h-screen bg-[#F4F7F8] dark:bg-[#0E1317] text-[#0E1E24] dark:text-[#EDF2F4] flex flex-col">
@@ -1974,6 +1982,11 @@ export default function App() {
         <OfflineIndicator />
       </header>
 
+      {view === "sale" && !minusModeOpen && !selectMode && (
+        <div className="px-4 py-1 text-center text-xs text-[#53676D] dark:text-[#A6BEC4] break-all">
+          {profile.account ? "Лавка · " + profile.account : "На этом устройстве · без аккаунта"}
+        </div>
+      )}
       <main
         className={`flex-1 w-full max-w-[1360px] mx-auto ${
           view === "sale"
@@ -2286,6 +2299,17 @@ export default function App() {
         onClose={() => setDriveModalOpen(false)}
         onSyncNow={() => runAutoSync("full")}
         onConnectionChange={(connected, email, needsReconnect) => {
+          if (changingShop.current) return;
+          if (savedOwner() !== profile.account) {
+            reopenShop();
+            return;
+          }
+          if (connected && (!matchesOwner(profile.account,email) || !getCachedAccessToken())) {
+            setDriveConnected(false);
+            setDriveSynced(false);
+            setDriveAuthExpired(true);
+            return;
+          }
           setDriveConnected(connected);
           if (email !== undefined) {
             setDriveEmail(email);

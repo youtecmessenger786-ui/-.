@@ -4,8 +4,9 @@ import { getMaxQuantity, roundQty } from "./format";
 export const DEVICE_SYNC_PREFIX = "dnevnik_sync_";
 export const DEVICE_PHOTO_PREFIX = "dnevnik_photo_";
 
-const DEVICE_ID_KEY = "dnevnik_device_id_v1";
-const TOMBSTONES_KEY = "dnevnik_sync_tombstones_v1";
+import { profile } from "./shopProfile";
+const DEVICE_ID_KEY = profile.device;
+const TOMBSTONES_KEY = profile.deletes;
 
 export interface SyncTombstoneMap {
   products: Record<string, string>; // id -> deletedAt ISO
