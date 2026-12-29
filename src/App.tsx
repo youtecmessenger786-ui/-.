@@ -2112,7 +2112,7 @@ export default function App() {
         {(view === "sale" || view === "help") && !minusModeOpen && !selectMode && <footer className="px-4 pt-5 pb-4"><nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
               <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
               <a href="/terms.html" target="_blank" rel="noopener">Пользовательское соглашение</a>
-            </nav></footer>
+            </nav></footer>}
       </main>
 
       {/* Bottom floating deep-teal sell/send bar or circular Список button */}
