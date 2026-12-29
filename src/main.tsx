@@ -6,6 +6,15 @@ const root = createRoot(document.getElementById("root")!);
 async function start() {
   try {
     await restoreShop();
+    const {profile,savedOwner} = await import("./utils/shopProfile");
+    if (!profile.account) {
+      const {DriveSyncModal} = await import("./components/DriveSyncModal");
+      root.render(<DriveSyncModal isOpen requiredLogin isSynced={false}
+        isInviteFlow={new URLSearchParams(location.search).get("invite")==="1"}
+        onClose={()=>{}}
+        onConnectionChange={()=>{ if (savedOwner()) location.reload(); }} />);
+      return;
+    }
     const {default:App} = await import("./App.tsx");
     root.render(<App />);
   } catch {

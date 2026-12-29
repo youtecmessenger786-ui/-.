@@ -22,6 +22,7 @@ import {
 import type { ConnectedDeviceInfo } from "../utils/multiDeviceSync";
 
 interface DriveSyncModalProps {
+  requiredLogin?: boolean;
   isOpen: boolean;
   isSynced: boolean;
   isSyncingNow?: boolean;
@@ -98,6 +99,7 @@ function GoogleLogoMark() {
 }
 
 export function DriveSyncModal({
+  requiredLogin = false,
   isOpen,
   isSynced,
   isSyncingNow = false,
@@ -276,7 +278,7 @@ export function DriveSyncModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold text-[#0E1E24] dark:text-[#EDF2F4] truncate leading-tight">
-                Подключить устройство
+                {requiredLogin ? "Дневник лавки" : "Подключить устройство"}
               </h2>
               {isAuthenticated && (
                 <p className="text-[11px] font-medium text-[#0D746C] dark:text-[#4AD5C8] leading-tight mt-0.5">
@@ -289,7 +291,7 @@ export function DriveSyncModal({
               )}
             </div>
           </div>
-          <button
+          {!requiredLogin && <button
             type="button"
             disabled={isSigningIn}
             onClick={onClose}
@@ -297,7 +299,7 @@ export function DriveSyncModal({
             aria-label="Закрыть"
           >
             <X className="w-4 h-4" />
-          </button>
+          </button>}
         </div>
 
         <div className="p-5 space-y-4">
@@ -310,7 +312,7 @@ export function DriveSyncModal({
                     <strong className="text-[#0E1E24] dark:text-[#EDF2F4]">
                       общий Gmail лавки
                     </strong>{" "}
-                    — откроется отдельная лавка этого аккаунта. Записи без аккаунта останутся на устройстве.
+                    — откроется лавка этого аккаунта в Google Drive.
                   </>
                 ) : (
                   <>
@@ -325,7 +327,7 @@ export function DriveSyncModal({
 
               <div className="flex items-start gap-2 rounded-xl bg-[#F6F7F9] dark:bg-[#232731] border border-[#E4E7EC] dark:border-[#2A2F3A] p-3 text-xs text-[#4B5563] dark:text-[#C4CAD4]">
                 <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
-                <span>Каждый Gmail открывает свою лавку. Местные записи без аккаунта останутся отдельно и не будут отправлены в Google Диск.</span>
+                <span>У каждого Gmail своя лавка в Google Drive. После входа на устройстве сохранится копия для работы без интернета.</span>
               </div>
               <nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
               <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
