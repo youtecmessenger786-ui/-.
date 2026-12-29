@@ -1564,7 +1564,7 @@ export function ShoppingListView({
       {boughtCount > 0 && (
         <div
           data-card-action="true"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-md bg-[#0D1E26] text-white rounded-full p-2 shadow-[0_12px_32px_rgba(13,30,38,0.32)] flex items-center justify-between gap-2"
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-md bg-[#0D1E26] text-white rounded-full p-2 shadow-[0_12px_32px_rgba(13,30,38,0.32)] flex items-center justify-between gap-2"
         >
           <button
             type="button"

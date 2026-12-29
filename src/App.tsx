@@ -14,6 +14,7 @@ import {
   Search,
   Share2,
   ShoppingBag,
+  Package, FileText, ShieldCheck,
   Trash2,
   Undo2,
   X,
@@ -1854,7 +1855,7 @@ export default function App() {
               {menuOpen && view === "shopping" && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-56 bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 overflow-hidden"
+                  className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-2rem))] bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 max-h-[calc(100dvh-6rem)] overflow-y-auto"
                 >
                   <button
                     type="button"
@@ -1884,13 +1885,21 @@ export default function App() {
                       Убрать ручные позиции
                     </button>
                   )}
+                <div className="mt-1 border-t border-[#E2EBEA] dark:border-[#304047] pt-1">
+                  {([["/privacy.html","Политика конфиденциальности",ShieldCheck],["/terms.html","Пользовательское соглашение",FileText]] as const).map(([url,label,Icon])=>(
+                    <a key={url} role="menuitem" href={url} target="_blank" rel="noopener" onClick={()=>setMenuOpen(false)}
+                      className="flex items-center gap-3 px-4 py-3 text-[13px] leading-5 text-[#48605F] dark:text-[#BAD0CE] hover:bg-[#EDF6F4] dark:hover:bg-[#233431]">
+                      <Icon className="size-4 shrink-0" aria-hidden />{label}
+                    </a>
+                  ))}
+                </div>
                 </div>
               )}
 
               {menuOpen && view !== "shopping" && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-56 bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 overflow-hidden"
+                  className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-2rem))] bg-white dark:bg-[#161D22] border border-[#DCE4E7] dark:border-[#26323A] rounded-2xl shadow-xl py-1.5 z-50 max-h-[calc(100dvh-6rem)] overflow-y-auto"
                 >
                   <button
                     type="button"
@@ -1973,6 +1982,14 @@ export default function App() {
                     <Trash2 className="w-4 h-4" />
                     Полный сброс
                   </button>
+                <div className="mt-1 border-t border-[#E2EBEA] dark:border-[#304047] pt-1">
+                  {([["/privacy.html","Политика конфиденциальности",ShieldCheck],["/terms.html","Пользовательское соглашение",FileText]] as const).map(([url,label,Icon])=>(
+                    <a key={url} role="menuitem" href={url} target="_blank" rel="noopener" onClick={()=>setMenuOpen(false)}
+                      className="flex items-center gap-3 px-4 py-3 text-[13px] leading-5 text-[#48605F] dark:text-[#BAD0CE] hover:bg-[#EDF6F4] dark:hover:bg-[#233431]">
+                      <Icon className="size-4 shrink-0" aria-hidden />{label}
+                    </a>
+                  ))}
+                </div>
                 </div>
               )}
             </div>
@@ -1990,8 +2007,8 @@ export default function App() {
       <main
         className={`flex-1 w-full max-w-[1360px] mx-auto ${
           view === "sale"
-            ? "pb-24"
-            : "px-3 sm:px-6 py-4 sm:py-5 pb-10 space-y-4"
+            ? "pb-[calc(6rem+env(safe-area-inset-bottom))]"
+            : "px-3 sm:px-6 pt-4 sm:pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] space-y-4"
         }`}
       >
         {view === "sale" && (
@@ -2063,7 +2080,7 @@ export default function App() {
                   </p>
                   <p className="mt-1.5 text-sm text-[#6C7B82] dark:text-[#84959C]">
                     {products.length === 0
-                      ? "Откройте «Список» внизу, чтобы добавить первый товар."
+                      ? "Откройте «Список закупок» внизу, чтобы добавить первый товар."
                       : "Попробуйте другое название или найдите по фото."}
                   </p>
                 </div>
@@ -2122,13 +2139,13 @@ export default function App() {
         )}
 
         {view === "help" && <HelpView />}
-        {(view === "sale" || view === "help") && !minusModeOpen && !selectMode && <footer className="px-4 pt-5 pb-4"><nav aria-label="Документы лавки" className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs leading-5 text-[#0D746C] dark:text-[#80DCD0] underline underline-offset-2">
-              <a href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a>
-              <a href="/terms.html" target="_blank" rel="noopener">Пользовательское соглашение</a>
-            </nav></footer>}
+
+
+
+
       </main>
 
-      {/* Bottom floating deep-teal sell/send bar or circular Список button */}
+
       {view === "sale" && minusModeOpen ? (
         <div
           data-card-action="true"
@@ -2203,31 +2220,31 @@ export default function App() {
           </button>
         </div>
       ) : (
-        view === "sale" && (
-          <button
-            type="button"
-            onClick={() => setView("shopping")}
-            className="fixed bottom-5 right-4 sm:right-6 z-30 h-[60px] w-[60px] bg-[#0D746C] hover:bg-[#0B5F58] active:scale-[0.95] text-white rounded-full shadow-[0_8px_24px_rgba(13,116,108,0.35)] flex flex-col items-center justify-center gap-0.5 transition-transform"
-            aria-label="Открыть список покупок"
-          >
-            <ShoppingBag className="w-5 h-5 stroke-[2.1]" />
-            <span className="text-[10px] font-semibold leading-none tracking-tight">
-              Список
-            </span>
-            {shoppingTotalCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 h-5 min-w-[20px] px-1 rounded-full bg-[#0D1E26] border-2 border-[#F4F7F8] dark:border-[#0E1317] text-white text-[10px] font-extrabold font-mono tabular-nums inline-flex items-center justify-center">
-                {shoppingTotalCount}
-              </span>
-            )}
-          </button>
+        (view === "sale" || view === "shopping") && (
+          <nav aria-label="Разделы лавки" className="fixed inset-x-0 bottom-0 z-30 border-t border-[#DEEAE7] bg-white/95 dark:bg-[#151F23]/95 dark:border-[#293D40] backdrop-blur-md pb-[env(safe-area-inset-bottom)]">
+            <div className="grid grid-cols-2 max-w-lg mx-auto py-1.5">
+              {([["sale","Товары",Package],["shopping","Список закупок",ShoppingBag]] as const).map(([tab,label,Icon])=>{
+                const active = tab === view;
+                return <button key={tab} type="button" aria-current={active ? "page" : undefined}
+                  onClick={()=>{setMenuOpen(false); setView(tab); window.scrollTo({top:0,behavior:"instant"});}}
+                  className={`flex flex-col items-center gap-0.5 text-xs font-semibold transition-colors ${active ? "text-[#096B61] dark:text-[#80E2D4]" : "text-[#607274] dark:text-[#ABC1C4]"}`}>
+                  <span className={`relative grid place-items-center w-16 h-8 rounded-full transition-colors ${active ? "bg-[#DCF2EC] dark:bg-[#20433F]" : ""}`}>
+                    <Icon className="size-5" aria-hidden />
+                    {tab === "shopping" && shoppingTotalCount > 0 && <span className="absolute top-0 left-[62%] rounded-full bg-[#0D746C] text-white px-1 min-w-4 text-[10px] leading-4 tabular-nums">{shoppingTotalCount}</span>}
+                  </span>
+                  {label}
+                </button>;
+              })}
+            </div>
+          </nav>
         )
       )}
 
-      {/* Undo toast shifted cleanly above floating button when on main screen */}
+
       {toast && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-md bg-[#111827] text-white rounded-xl px-4 py-3 shadow-lg flex items-center justify-between gap-3 ${
-            view === "sale" || view === "shopping" ? "bottom-22" : "bottom-5"
+            view === "sale" || view === "shopping" ? "bottom-[calc(5rem+env(safe-area-inset-bottom))]" : "bottom-5"
           }`}
         >
           <span className="text-sm font-medium leading-snug">{toast.message}</span>
